@@ -12,7 +12,7 @@ def source_identity(extra_sources=()):
         "belief",
         "cli",
         "core",
-        "decision/acquisition",
+        "decision",
         "environments",
         "evaluation",
         "experiments/scout",

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from phdsim.decision.risk import RiskConfig
 from phdsim.environments.semantic_terrain import SurfaceProfile, TerrainClass, TerrainConfig
 
 
@@ -144,6 +145,39 @@ class FleetSpec:
 
 
 @dataclass(frozen=True)
+class PenaltySpec:
+    true: str
+    predicted: str
+    cost: float
+
+    def __post_init__(self):
+        if not self.true.strip() or not self.predicted.strip():
+            raise ValueError("risk penalty requires non-empty 'true' and 'predicted' class names")
+        if not isfinite(self.cost) or self.cost < 0.0:
+            raise ValueError("risk penalty cost must be finite and nonnegative")
+
+
+@dataclass(frozen=True)
+class RiskSpec:
+    default_error_cost: float = 1.0
+    escalation_cost: float = 2.0
+    critical_loss_threshold: float = 5.0
+    penalties: tuple[PenaltySpec, ...] = ()
+    max_auto_risk: float | None = None
+    calibrate_temperature: bool = False
+
+    def to_risk_config(self, classes: tuple[str, ...]) -> RiskConfig:
+        return RiskConfig.from_penalties(
+            classes,
+            default_error_cost=self.default_error_cost,
+            escalation_cost=self.escalation_cost,
+            critical_loss_threshold=self.critical_loss_threshold,
+            penalties=((p.true, p.predicted, p.cost) for p in self.penalties),
+            max_auto_risk=self.max_auto_risk,
+        )
+
+
+@dataclass(frozen=True)
 class VariantSpec:
     name: str
     label: str
@@ -168,6 +202,7 @@ class BenchConfig:
     fleet: FleetSpec
     variants: tuple[VariantSpec, ...]
     save_replays_for_seeds: tuple[int, ...]
+    risk: RiskSpec | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -193,6 +228,36 @@ def _parse_classifier(raw: dict | None, default: ClassifierSpec | None = None) -
     if not isinstance(params, dict):
         raise ValueError("classifier.params must be an object")
     return ClassifierSpec(type=raw["type"], params=dict(params))
+
+
+def _parse_risk(raw: dict | None) -> RiskSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("risk must be a JSON object")
+    raw_penalties = raw.get("penalties", [])
+    if not isinstance(raw_penalties, list):
+        raise ValueError("risk.penalties must be a list of objects")
+    penalties: list[PenaltySpec] = []
+    for item in raw_penalties:
+        if not isinstance(item, dict) or not {"true", "predicted", "cost"} <= set(item):
+            raise ValueError("each risk penalty must have 'true', 'predicted' and 'cost'")
+        penalties.append(
+            PenaltySpec(
+                true=str(item["true"]),
+                predicted=str(item["predicted"]),
+                cost=float(item["cost"]),
+            )
+        )
+    max_auto = raw.get("max_auto_risk")
+    return RiskSpec(
+        default_error_cost=float(raw.get("default_error_cost", 1.0)),
+        escalation_cost=float(raw.get("escalation_cost", 2.0)),
+        critical_loss_threshold=float(raw.get("critical_loss_threshold", 5.0)),
+        penalties=tuple(penalties),
+        max_auto_risk=None if max_auto is None else float(max_auto),
+        calibrate_temperature=bool(raw.get("calibrate_temperature", False)),
+    )
 
 
 def parse_bench_config(raw: dict) -> BenchConfig:
@@ -244,6 +309,8 @@ def parse_bench_config(raw: dict) -> BenchConfig:
         rover_footprint=(fp[0], fp[1]),
     )
 
+    risk = _parse_risk(raw.get("risk"))
+
     v_raw = raw.get("variants")
     if not isinstance(v_raw, list) or not v_raw:
         raise ValueError("variants must be a nonempty list of variant definitions")
@@ -289,6 +356,7 @@ def parse_bench_config(raw: dict) -> BenchConfig:
         fleet=fleet,
         variants=tuple(variants),
         save_replays_for_seeds=save_replays,
+        risk=risk,
     )
 
 

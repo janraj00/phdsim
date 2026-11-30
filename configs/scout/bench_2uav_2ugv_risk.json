@@ -1,0 +1,82 @@
+{
+  "name": "bench-2uav-2ugv-risk",
+  "description": "Asymmetric terrain-readiness benchmark (missed rock hazard = 10, false rock alarm = 3, benign soil/veg error = 1, manual escalation = 0.8): compares RGB-only, entropy, expected-risk, accuracy VoI, risk-aware VoI, and full ground sweep.",
+  "terrain": {
+    "profile": "default",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 65.0,
+    "rover_footprint": [5, 5]
+  },
+  "risk": {
+    "default_error_cost": 1.0,
+    "escalation_cost": 0.8,
+    "critical_loss_threshold": 5.0,
+    "calibrate_temperature": true,
+    "penalties": [
+      {"true": "rock", "predicted": "*", "cost": 10.0},
+      {"true": "*", "predicted": "rock", "cost": 3.0}
+    ]
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "selective_entropy",
+      "label": "2×UAV + 2×UGV · entropia RGB ≥ 0,6",
+      "policy": "selective_rovers_entropy",
+      "policy_params": {"min_rgb_entropy": 0.6}
+    },
+    {
+      "name": "expected_risk_esc",
+      "label": "2×UAV + 2×UGV · eskalowane ryzyko RGB",
+      "policy": "selective_rovers_expected_risk",
+      "policy_params": {"only_escalated": true, "min_site_risk": 1.6}
+    },
+    {
+      "name": "voi_accuracy_05",
+      "label": "2×UAV + 2×UGV · VoI dokładności (≥ 0,5)",
+      "policy": "selective_rovers_voi",
+      "policy_params": {"min_site_gain": 0.5}
+    },
+    {
+      "name": "risk_voi_05",
+      "label": "2×UAV + 2×UGV · VoI ryzyka (≥ 0,5)",
+      "policy": "selective_rovers_risk_voi",
+      "policy_params": {"min_site_gain": 0.5}
+    },
+    {
+      "name": "risk_voi_e005",
+      "label": "2×UAV + 2×UGV · VoI ryzyka (koszt E=0,05)",
+      "policy": "selective_rovers_risk_voi",
+      "policy_params": {"min_site_gain": 0.0, "rover_energy_cost": 0.05}
+    },
+    {
+      "name": "full_ground",
+      "label": "2×UAV + 2×UGV · pełny przejazd",
+      "policy": "full_ground_sweep"
+    }
+  ]
+}

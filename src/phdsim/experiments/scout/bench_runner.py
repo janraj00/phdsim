@@ -24,6 +24,15 @@ from phdsim.belief.semantic_terrain import (
     extract_features,
 )
 from phdsim.decision.acquisition.semantic import AerialPlanner, AerialSettings
+from phdsim.decision.acquisition.semantic_risk_voi import (
+    DEFAULT_MIN_RISK_GAIN,
+    DEFAULT_RISK_PRIOR_STRENGTH,
+    DEFAULT_RISK_PROB_BINS,
+    DEFAULT_ROVER_ENERGY_COST,
+    CrossModalRiskVoIEstimator,
+    SelectiveRoverExpectedRiskPlanner,
+    SelectiveRoverRiskVoIPlanner,
+)
 from phdsim.decision.acquisition.semantic_rover import MIN_RGB_ENTROPY, SelectiveRoverPlanner
 from phdsim.decision.acquisition.semantic_voi import (
     DEFAULT_MIN_SITE_GAIN,
@@ -32,8 +41,15 @@ from phdsim.decision.acquisition.semantic_voi import (
     CrossModalGainEstimator,
     SelectiveRoverVoIPlanner,
 )
+from phdsim.decision.risk import (
+    RiskConfig,
+    TemperatureCalibrator,
+    bayes_decision,
+    fit_temperature,
+    realized_decision_loss,
+)
 from phdsim.environments.semantic_terrain import SemanticTerrain, TerrainConfig, generate_terrain
-from phdsim.evaluation.semantic_terrain import semantic_metrics
+from phdsim.evaluation.semantic_terrain import risk_decision_metrics, semantic_metrics
 from phdsim.experiments.scout.bench_config import BenchConfig, ClassifierSpec, FleetSpec, VariantSpec
 from phdsim.experiments.scout.provenance import source_identity
 from phdsim.experiments.scout.semantic_mission import (
@@ -422,10 +438,266 @@ def _policy_selective_rovers_voi(grid, plot, model, fleet, params, capture_task)
     return agents, frames, captures, predictions, summary
 
 
+def fit_temperature_calibrator(
+    terrain_cfg: TerrainConfig,
+    cal_seeds: tuple[int, ...],
+    model: SemanticEstimator,
+    fleet: FleetSpec,
+    conditions: CaptureConditions,
+) -> TemperatureCalibrator:
+    """Fit per-modality post-hoc temperature scaling strictly on held-out cal_seeds."""
+    if not cal_seeds:
+        raise ValueError("risk.calibrate_temperature requires nonempty seeds.cal (disjoint from fit and test)")
+    grid = Grid(terrain_cfg.width, terrain_cfg.height, terrain_cfg.cell_size_m)
+    plot = Plot(grid.width, grid.height, grid.cell_size_m)
+    drones = _make_drones(plot, fleet)
+    rovers = _make_rovers(drones, fleet)
+    drone_tasks, _ = fixed_drone_tasks(
+        plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
+    )
+    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    rover_tasks = [
+        Task(
+            route.agent_id,
+            cap.site.xy,
+            cap.site.footprint,
+            cap.start_tick,
+            cap.finish_tick,
+            ("lidar",),
+            ROVER_SENSOR_HEIGHT_M,
+            nominal_footprint_wh=fleet.rover_footprint,
+        )
+        for route in ground_plan.routes
+        for cap in route.captures
+    ]
+
+    class_to_idx = {name: i for i, name in enumerate(model.classes)}
+    samples: dict[Mode, list[tuple[int, tuple[float, ...]]]] = {"rgb": [], "lidar": [], "fused": []}
+    for seed in cal_seeds:
+        terrain = generate_terrain(seed, terrain_cfg)
+        reference = class_labels(terrain)
+        rgb_caps = [as_capture(o) for t in drone_tasks for o in observe(terrain.fields, t, seed, conditions)]
+        lidar_caps = [as_capture(o) for t in rover_tasks for o in observe(terrain.fields, t, seed, conditions)]
+        rgb_preds = model.predict(extract_features(grid, rgb_caps), "rgb")
+        lidar_preds = model.predict(extract_features(grid, lidar_caps), "lidar")
+        fused_preds = model.predict(extract_features(grid, rgb_caps + lidar_caps), "fused")
+        for truth, p_rgb, p_lidar, p_fused in zip(reference, rgb_preds, lidar_preds, fused_preds, strict=True):
+            y_idx = class_to_idx[truth]
+            if p_rgb is not None:
+                samples["rgb"].append((y_idx, p_rgb.probabilities))
+            if p_lidar is not None:
+                samples["lidar"].append((y_idx, p_lidar.probabilities))
+            if p_rgb is not None and p_lidar is not None and p_fused is not None:
+                samples["fused"].append((y_idx, p_fused.probabilities))
+
+    return TemperatureCalibrator(
+        rgb_temp=fit_temperature(samples["rgb"]),
+        lidar_temp=fit_temperature(samples["lidar"]),
+        fused_temp=fit_temperature(samples["fused"]),
+    )
+
+
+def fit_cross_modal_risk_voi_estimator(
+    terrain_cfg: TerrainConfig,
+    cal_seeds: tuple[int, ...],
+    model: SemanticEstimator,
+    fleet: FleetSpec,
+    conditions: CaptureConditions,
+    risk: RiskConfig,
+    *,
+    calibrator: TemperatureCalibrator | None = None,
+    bins: int = DEFAULT_RISK_PROB_BINS,
+    prior_strength: float = DEFAULT_RISK_PRIOR_STRENGTH,
+) -> CrossModalRiskVoIEstimator:
+    """Calibrate expected LiDAR decision-risk reduction on held-out cal_seeds."""
+    if not cal_seeds:
+        raise ValueError("selective_rovers_risk_voi requires nonempty seeds.cal (disjoint from fit and test)")
+    grid = Grid(terrain_cfg.width, terrain_cfg.height, terrain_cfg.cell_size_m)
+    plot = Plot(grid.width, grid.height, grid.cell_size_m)
+    drones = _make_drones(plot, fleet)
+    rovers = _make_rovers(drones, fleet)
+    drone_tasks, _ = fixed_drone_tasks(
+        plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
+    )
+    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    rover_tasks = [
+        Task(
+            route.agent_id,
+            cap.site.xy,
+            cap.site.footprint,
+            cap.start_tick,
+            cap.finish_tick,
+            ("lidar",),
+            ROVER_SENSOR_HEIGHT_M,
+            nominal_footprint_wh=fleet.rover_footprint,
+        )
+        for route in ground_plan.routes
+        for cap in route.captures
+    ]
+
+    cal_examples: list[tuple[Prediction, float]] = []
+    for seed in cal_seeds:
+        terrain = generate_terrain(seed, terrain_cfg)
+        reference = class_labels(terrain)
+        rgb_caps = [as_capture(o) for t in drone_tasks for o in observe(terrain.fields, t, seed, conditions)]
+        lidar_caps = [as_capture(o) for t in rover_tasks for o in observe(terrain.fields, t, seed, conditions)]
+        rgb_preds = model.predict(extract_features(grid, rgb_caps), "rgb")
+        lidar_preds = model.predict(extract_features(grid, lidar_caps), "lidar")
+        fused_preds = model.predict(extract_features(grid, rgb_caps + lidar_caps), "fused")
+        if calibrator is not None:
+            pred_map = {"rgb": rgb_preds, "lidar": lidar_preds, "fused": fused_preds}
+            rgb_preds = calibrator.calibrate_map(pred_map, "rgb")
+            fused_preds = calibrator.calibrate_map(pred_map, "fused")
+        for truth, p_rgb, p_fused in zip(reference, rgb_preds, fused_preds, strict=True):
+            if p_rgb is None:
+                continue
+            loss_rgb = realized_decision_loss(bayes_decision(p_rgb, risk), truth, risk)
+            loss_fused = realized_decision_loss(bayes_decision(p_fused, risk), truth, risk)
+            cal_examples.append((p_rgb, loss_rgb - loss_fused))
+
+    return CrossModalRiskVoIEstimator.fit(risk, cal_examples, bins=bins, prior_strength=prior_strength)
+
+
+def _policy_selective_rovers_risk_voi(grid, plot, model, fleet, params, capture_task):
+    gain_estimator = params.get("_risk_voi_estimator")
+    if not isinstance(gain_estimator, CrossModalRiskVoIEstimator):
+        raise ValueError("selective_rovers_risk_voi requires a calibrated CrossModalRiskVoIEstimator")
+    calibrator: TemperatureCalibrator | None = params.get("_calibrator")
+
+    drones = _make_drones(plot, fleet)
+    rovers = _make_rovers(drones, fleet)
+    tasks, summary = fixed_drone_tasks(
+        plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
+    )
+    agents = [
+        {"id": d.agent_id, "label": "Dron RGB", "start_xy": display_xy(d.start_xy),
+         "start_altitude_m": fleet.initial_altitude_m, "flight_model": MODEL_ID}
+        for d in drones
+    ]
+    agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
+
+    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    last_drone_tick = max((t.finish_tick for t in tasks), default=0)
+    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_plan.makespan_ticks)))
+    min_site_gain = float(params.get("min_site_gain", DEFAULT_MIN_RISK_GAIN))
+    rover_energy_cost = float(params.get("rover_energy_cost", DEFAULT_ROVER_ENERGY_COST))
+    planner = SelectiveRoverRiskVoIPlanner(
+        plot,
+        rovers,
+        deadline,
+        gain_estimator,
+        min_site_gain=min_site_gain,
+        rover_energy_cost=rover_energy_cost,
+        rover_footprint=fleet.rover_footprint,
+    )
+    rover_visits = 0
+
+    def choose_tasks(tick: int, estimates: dict[Mode, tuple[Prediction | None, ...]], pending: list[Task]) -> list[Task]:
+        nonlocal rover_visits
+        commitments = tuple((t.agent_id, t.footprint) for t in pending if t.sensors == ("lidar",))
+        rgb_est = calibrator.calibrate_map(estimates, "rgb") if calibrator is not None else estimates["rgb"]
+        assignments = planner.dispatch(tick, rgb_est, estimates["lidar"], commitments)
+        selected: list[Task] = []
+        for assignment in assignments:
+            cap = assignment.capture
+            rover_visits += 1
+            selected.append(
+                Task(
+                    assignment.agent_id,
+                    cap.site.xy,
+                    cap.site.footprint,
+                    cap.start_tick,
+                    cap.finish_tick,
+                    ("lidar",),
+                    ROVER_SENSOR_HEIGHT_M,
+                    nominal_footprint_wh=fleet.rover_footprint,
+                    ground_transit=GroundTransit(assignment.origin_xy, cap.arrival_tick),
+                )
+            )
+        return selected
+
+    frames, captures, predictions = replay_tasks(grid, model, agents, tasks, capture_task, choose_tasks=choose_tasks)
+    summary["energy_reserved"].update(planner.energy_reserved)
+    summary["rover_visits"] = rover_visits
+    summary["risk_voi_min_site_gain"] = min_site_gain
+    summary["risk_voi_rover_energy_cost"] = rover_energy_cost
+    return agents, frames, captures, predictions, summary
+
+
+def _policy_selective_rovers_expected_risk(grid, plot, model, fleet, params, capture_task):
+    risk_cfg = params.get("_risk_config")
+    if not isinstance(risk_cfg, RiskConfig):
+        raise ValueError("selective_rovers_expected_risk requires a configured RiskConfig")
+    calibrator: TemperatureCalibrator | None = params.get("_calibrator")
+
+    drones = _make_drones(plot, fleet)
+    rovers = _make_rovers(drones, fleet)
+    tasks, summary = fixed_drone_tasks(
+        plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
+    )
+    agents = [
+        {"id": d.agent_id, "label": "Dron RGB", "start_xy": display_xy(d.start_xy),
+         "start_altitude_m": fleet.initial_altitude_m, "flight_model": MODEL_ID}
+        for d in drones
+    ]
+    agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
+
+    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    last_drone_tick = max((t.finish_tick for t in tasks), default=0)
+    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_plan.makespan_ticks)))
+    min_cell_risk = params.get("min_cell_risk")
+    min_site_risk = float(params.get("min_site_risk", 0.0))
+    only_escalated = bool(params.get("only_escalated", False))
+    planner = SelectiveRoverExpectedRiskPlanner(
+        plot,
+        rovers,
+        deadline,
+        risk_cfg,
+        min_cell_risk=None if min_cell_risk is None else float(min_cell_risk),
+        min_site_risk=min_site_risk,
+        only_escalated=only_escalated,
+        rover_footprint=fleet.rover_footprint,
+    )
+    rover_visits = 0
+
+    def choose_tasks(tick: int, estimates: dict[Mode, tuple[Prediction | None, ...]], pending: list[Task]) -> list[Task]:
+        nonlocal rover_visits
+        commitments = tuple((t.agent_id, t.footprint) for t in pending if t.sensors == ("lidar",))
+        rgb_est = calibrator.calibrate_map(estimates, "rgb") if calibrator is not None else estimates["rgb"]
+        assignments = planner.dispatch(tick, rgb_est, estimates["lidar"], commitments)
+        selected: list[Task] = []
+        for assignment in assignments:
+            cap = assignment.capture
+            rover_visits += 1
+            selected.append(
+                Task(
+                    assignment.agent_id,
+                    cap.site.xy,
+                    cap.site.footprint,
+                    cap.start_tick,
+                    cap.finish_tick,
+                    ("lidar",),
+                    ROVER_SENSOR_HEIGHT_M,
+                    nominal_footprint_wh=fleet.rover_footprint,
+                    ground_transit=GroundTransit(assignment.origin_xy, cap.arrival_tick),
+                )
+            )
+        return selected
+
+    frames, captures, predictions = replay_tasks(grid, model, agents, tasks, capture_task, choose_tasks=choose_tasks)
+    summary["energy_reserved"].update(planner.energy_reserved)
+    summary["rover_visits"] = rover_visits
+    summary["expected_risk_min_site_risk"] = min_site_risk
+    summary["expected_risk_only_escalated"] = only_escalated
+    return agents, frames, captures, predictions, summary
+
+
 POLICY_REGISTRY: dict[str, PolicyHandler] = {
     "rgb_only": _policy_rgb_only,
     "selective_rovers_entropy": _policy_selective_rovers_entropy,
     "selective_rovers_voi": _policy_selective_rovers_voi,
+    "selective_rovers_expected_risk": _policy_selective_rovers_expected_risk,
+    "selective_rovers_risk_voi": _policy_selective_rovers_risk_voi,
     "full_ground_sweep": _policy_full_ground_sweep,
     "fixed_sweep": _policy_fixed_sweep,
     "adaptive_aerial": _policy_adaptive_aerial,
@@ -442,6 +714,8 @@ def run_variant_seed(
     *,
     record_replay: bool = False,
     policy_context: dict[str, Any] | None = None,
+    risk_config: RiskConfig | None = None,
+    calibrator: TemperatureCalibrator | None = None,
 ) -> tuple[dict | None, dict]:
     if variant.policy not in POLICY_REGISTRY:
         raise ValueError(f"unknown policy {variant.policy!r}; available: {sorted(POLICY_REGISTRY)}")
@@ -462,7 +736,7 @@ def run_variant_seed(
     drone_energy = sum(v for k, v in energy_map.items() if k.startswith("drone"))
     rover_energy = sum(v for k, v in energy_map.items() if k.startswith("rover"))
 
-    run_summary = {
+    run_summary: dict[str, Any] = {
         "seed": seed,
         "variant": variant.name,
         "policy": variant.policy,
@@ -475,6 +749,26 @@ def run_variant_seed(
         "rover_energy": rover_energy,
         "metrics": whole_metrics,
     }
+    if risk_config is not None:
+        risk_preds = (
+            {mode: calibrator.calibrate_map(predictions, mode) for mode in MODES}
+            if calibrator is not None
+            else predictions
+        )
+        risk_by_mode = {mode: risk_decision_metrics(risk_config, reference, risk_preds[mode]) for mode in MODES}
+        fused_risk = risk_by_mode["fused"]
+        rgb_risk = risk_by_mode["rgb"]
+        run_summary.update({
+            "decision_loss": fused_risk["mean_decision_loss"],
+            "rgb_decision_loss": rgb_risk["mean_decision_loss"],
+            "total_decision_loss": fused_risk["total_decision_loss"],
+            "escalation_rate": fused_risk["escalation_rate"],
+            "rgb_escalation_rate": rgb_risk["escalation_rate"],
+            "false_complete_rate": fused_risk["false_complete_rate"],
+            "critical_misses": fused_risk["critical_misses"],
+            "critical_miss_rate": fused_risk["critical_miss_rate"],
+            "risk_metrics": risk_by_mode,
+        })
 
     replay = None
     if record_replay:
@@ -498,26 +792,45 @@ def run_variant_seed(
 def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
     """Run all configured variants on paired test seeds and write reports + replays."""
     terrain_cfg = config.terrain.to_terrain_config()
+    classes = tuple(cls.name for cls in terrain_cfg.classes)
+    risk_cfg = config.risk.to_risk_config(classes) if config.risk is not None else None
+    use_temp_cal = bool(config.risk is not None and config.risk.calibrate_temperature)
     conditions = CaptureConditions(occluded_cells=config.terrain.occluded_cells())
 
+    if use_temp_cal and not config.seeds.cal:
+        raise ValueError("risk.calibrate_temperature requires nonempty seeds.cal (disjoint from fit and test)")
     for variant in config.variants:
         if variant.policy not in POLICY_REGISTRY:
             raise ValueError(f"unknown policy {variant.policy!r}; available: {sorted(POLICY_REGISTRY)}")
         clf_spec = variant.classifier or config.classifier
         if clf_spec.type not in CLASSIFIER_REGISTRY:
             raise ValueError(f"unknown classifier {clf_spec.type!r}; available: {sorted(CLASSIFIER_REGISTRY)}")
-        if variant.policy == "selective_rovers_voi" and not config.seeds.cal:
-            raise ValueError("selective_rovers_voi requires nonempty seeds.cal (disjoint from fit and test)")
+        if variant.policy in ("selective_rovers_voi", "selective_rovers_risk_voi") and not config.seeds.cal:
+            raise ValueError(f"{variant.policy} requires nonempty seeds.cal (disjoint from fit and test)")
+        if variant.policy in ("selective_rovers_risk_voi", "selective_rovers_expected_risk") and risk_cfg is None:
+            raise ValueError(f"{variant.policy} requires a 'risk' block in the benchmark configuration")
 
     examples = collect_training_examples(terrain_cfg, config.seeds.fit)
     model_cache: dict[tuple[str, str], SemanticEstimator] = {}
+    calibrator_cache: dict[tuple[str, str], TemperatureCalibrator] = {}
     voi_cache: dict[tuple[str, str, int, float], CrossModalGainEstimator] = {}
+    risk_voi_cache: dict[tuple[str, str, int, float], CrossModalRiskVoIEstimator] = {}
 
     def get_model(spec: ClassifierSpec) -> SemanticEstimator:
         key = (spec.type, json.dumps(spec.params, sort_keys=True))
         if key not in model_cache:
             model_cache[key] = fit_registered_classifier(spec, terrain_cfg, examples)
         return model_cache[key]
+
+    def get_calibrator(spec: ClassifierSpec, model: SemanticEstimator) -> TemperatureCalibrator | None:
+        if not use_temp_cal:
+            return None
+        key = (spec.type, json.dumps(spec.params, sort_keys=True))
+        if key not in calibrator_cache:
+            calibrator_cache[key] = fit_temperature_calibrator(
+                terrain_cfg, config.seeds.cal, model, config.fleet, conditions,
+            )
+        return calibrator_cache[key]
 
     def get_voi(spec: ClassifierSpec, model: SemanticEstimator, params: dict[str, Any]) -> CrossModalGainEstimator:
         bins = int(params.get("prob_bins", DEFAULT_PROB_BINS))
@@ -529,6 +842,30 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             )
         return voi_cache[key]
 
+    def get_risk_voi(
+        spec: ClassifierSpec,
+        model: SemanticEstimator,
+        params: dict[str, Any],
+        calibrator: TemperatureCalibrator | None,
+    ) -> CrossModalRiskVoIEstimator:
+        assert risk_cfg is not None
+        bins = int(params.get("prob_bins", DEFAULT_RISK_PROB_BINS))
+        prior = float(params.get("prior_strength", DEFAULT_RISK_PRIOR_STRENGTH))
+        key = (spec.type, json.dumps(spec.params, sort_keys=True), bins, prior)
+        if key not in risk_voi_cache:
+            risk_voi_cache[key] = fit_cross_modal_risk_voi_estimator(
+                terrain_cfg,
+                config.seeds.cal,
+                model,
+                config.fleet,
+                conditions,
+                risk_cfg,
+                calibrator=calibrator,
+                bins=bins,
+                prior_strength=prior,
+            )
+        return risk_voi_cache[key]
+
     terrains = {seed: generate_terrain(seed, terrain_cfg) for seed in config.seeds.test}
     replay_seeds = set(config.save_replays_for_seeds)
 
@@ -539,9 +876,16 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
     for variant in config.variants:
         clf_spec = variant.classifier or config.classifier
         model = get_model(clf_spec)
+        calibrator = get_calibrator(clf_spec, model)
         policy_context: dict[str, Any] = {}
         if variant.policy == "selective_rovers_voi":
             policy_context["_gain_estimator"] = get_voi(clf_spec, model, variant.policy_params)
+        elif variant.policy == "selective_rovers_risk_voi":
+            policy_context["_risk_voi_estimator"] = get_risk_voi(clf_spec, model, variant.policy_params, calibrator)
+            policy_context["_calibrator"] = calibrator
+        elif variant.policy == "selective_rovers_expected_risk":
+            policy_context["_risk_config"] = risk_cfg
+            policy_context["_calibrator"] = calibrator
         per_seed: list[dict] = []
         variant_dir = output_dir / variant.name
         replay_index = 0
@@ -557,6 +901,8 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 conditions,
                 record_replay=want_replay,
                 policy_context=policy_context,
+                risk_config=risk_cfg,
+                calibrator=calibrator,
             )
             per_seed.append(run_summary)
             if replay is not None:
@@ -572,7 +918,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 })
                 replay_index += 1
 
-        variant_reports.append({
+        report_entry: dict[str, Any] = {
             "name": variant.name,
             "label": variant.label,
             "policy": variant.policy,
@@ -585,15 +931,33 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             "mean_rover_energy": round(fmean(r["rover_energy"] for r in per_seed), 3),
             "mean_elapsed_ticks": round(fmean(r["elapsed_ticks"] for r in per_seed), 3),
             "runs": per_seed,
-        })
+        }
+        if risk_cfg is not None:
+            report_entry.update({
+                "mean_decision_loss": round(fmean(r["decision_loss"] for r in per_seed), 6),
+                "mean_rgb_decision_loss": round(fmean(r["rgb_decision_loss"] for r in per_seed), 6),
+                "mean_escalation_rate": round(fmean(r["escalation_rate"] for r in per_seed), 6),
+                "mean_rgb_escalation_rate": round(fmean(r["rgb_escalation_rate"] for r in per_seed), 6),
+                "mean_false_complete_rate": round(fmean(r["false_complete_rate"] for r in per_seed), 6),
+                "mean_critical_misses": round(fmean(r["critical_misses"] for r in per_seed), 3),
+                "mean_critical_miss_rate": round(fmean(r["critical_miss_rate"] for r in per_seed), 6),
+            })
+        variant_reports.append(report_entry)
 
     rgb_ref = next((v["mean_accuracy"] for v in variant_reports if v["policy"] == "rgb_only"), None)
+    rgb_loss_ref = next((v["mean_decision_loss"] for v in variant_reports if v["policy"] == "rgb_only"), None) if risk_cfg is not None else None
+    rgb_esc_ref = next((v["mean_escalation_rate"] for v in variant_reports if v["policy"] == "rgb_only"), None) if risk_cfg is not None else None
     for report in variant_reports:
         baseline = rgb_ref if rgb_ref is not None else report["mean_rgb_accuracy"]
         report["delta_vs_rgb_pp"] = round((report["mean_accuracy"] - baseline) * 100.0, 3)
+        if risk_cfg is not None:
+            loss_base = rgb_loss_ref if rgb_loss_ref is not None else report["mean_rgb_decision_loss"]
+            esc_base = rgb_esc_ref if rgb_esc_ref is not None else report["mean_rgb_escalation_rate"]
+            report["delta_loss_vs_rgb"] = round(report["mean_decision_loss"] - loss_base, 6)
+            report["delta_escalation_vs_rgb_pp"] = round((report["mean_escalation_rate"] - esc_base) * 100.0, 3)
 
     provenance = source_identity(("cli/scout_bench.py", "evaluation/semantic_terrain.py"))
-    comparison = {
+    comparison: dict[str, Any] = {
         "schema": "scout-bench-v1",
         "name": config.name,
         "description": config.description,
@@ -608,6 +972,13 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
         "variants": variant_reports,
         "replays": saved_replays,
     }
+    if config.risk is not None:
+        comparison["risk"] = asdict(config.risk)
+    if calibrator_cache:
+        comparison["risk_calibration"] = {
+            f"{clf_type}:{params_json}": asdict(cal)
+            for (clf_type, params_json), cal in calibrator_cache.items()
+        }
 
     (output_dir / "resolved_config.json").write_text(
         json.dumps(config.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8",
@@ -621,6 +992,15 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
         "mean_accuracy", "delta_vs_rgb_pp", "mean_coverage",
         "mean_rover_visits", "mean_rover_energy", "mean_drone_energy", "mean_elapsed_ticks",
     ]
+    if risk_cfg is not None:
+        csv_fields.extend([
+            "mean_decision_loss",
+            "delta_loss_vs_rgb",
+            "mean_escalation_rate",
+            "delta_escalation_vs_rgb_pp",
+            "mean_false_complete_rate",
+            "mean_critical_misses",
+        ])
     with (output_dir / "summary.csv").open("w", newline="", encoding="utf-8") as fp:
         writer = csv.DictWriter(fp, fieldnames=csv_fields)
         writer.writeheader()
@@ -630,19 +1010,37 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
 
 
 def format_comparison_table(comparison: dict) -> str:
-    headers = ("Variant", "Acc %", "Δ RGB", "Cov %", "Visits", "Rov E", "Ticks")
-    rows = [
-        (
-            v["name"],
-            f"{v['mean_accuracy'] * 100:5.2f}",
-            f"{v['delta_vs_rgb_pp']:+5.2f}",
-            f"{v['mean_coverage'] * 100:5.1f}",
-            f"{v['mean_rover_visits']:5.2f}",
-            f"{v['mean_rover_energy']:5.2f}",
-            f"{v['mean_elapsed_ticks']:5.1f}",
-        )
-        for v in comparison["variants"]
-    ]
+    has_risk = bool(comparison["variants"]) and "mean_decision_loss" in comparison["variants"][0]
+    if has_risk:
+        headers = ("Variant", "Loss", "Esc %", "FC %", "Crit", "Acc %", "Visits", "Rov E", "Ticks")
+        rows = [
+            (
+                v["name"],
+                f"{v['mean_decision_loss']:5.3f}",
+                f"{v['mean_escalation_rate'] * 100:5.1f}",
+                f"{v['mean_false_complete_rate'] * 100:4.1f}",
+                f"{v['mean_critical_misses']:4.2f}",
+                f"{v['mean_accuracy'] * 100:5.2f}",
+                f"{v['mean_rover_visits']:5.2f}",
+                f"{v['mean_rover_energy']:5.2f}",
+                f"{v['mean_elapsed_ticks']:5.1f}",
+            )
+            for v in comparison["variants"]
+        ]
+    else:
+        headers = ("Variant", "Acc %", "Δ RGB", "Cov %", "Visits", "Rov E", "Ticks")
+        rows = [
+            (
+                v["name"],
+                f"{v['mean_accuracy'] * 100:5.2f}",
+                f"{v['delta_vs_rgb_pp']:+5.2f}",
+                f"{v['mean_coverage'] * 100:5.1f}",
+                f"{v['mean_rover_visits']:5.2f}",
+                f"{v['mean_rover_energy']:5.2f}",
+                f"{v['mean_elapsed_ticks']:5.1f}",
+            )
+            for v in comparison["variants"]
+        ]
     widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
     sep = "  "
     lines = [
