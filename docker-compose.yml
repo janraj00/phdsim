@@ -1,0 +1,8 @@
+services:
+  scout-demo:
+    build: .
+    ports:
+      - "8770:8770"
+    volumes:
+      - ./runs:/app/runs
+    restart: unless-stopped

@@ -1,0 +1,15 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src
+
+WORKDIR /app
+
+COPY pyproject.toml ./
+COPY src/ ./src/
+COPY apps/scout-demo/ ./apps/scout-demo/
+
+EXPOSE 8770
+
+CMD ["python3", "apps/scout-demo/serve.py", "--host", "0.0.0.0", "--port", "8770"]
