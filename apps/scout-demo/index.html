@@ -1,0 +1,1067 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SCOUT — Mission Control & Decision Demo</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .grid-tile {
+      position: relative;
+      border-radius: 5px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+      aspect-ratio: 4 / 3;
+    }
+    .grid-tile:hover {
+      transform: scale(1.04);
+      z-index: 15;
+    }
+    .grid-tile.selected {
+      outline: 2.5px solid var(--primary);
+      outline-offset: 1px;
+      z-index: 20;
+    }
+    .tile-badge {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      font-size: 9px;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 3px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      pointer-events: none;
+    }
+    .tile-miss-ring {
+      position: absolute;
+      inset: 0;
+      border: 2.5px solid #dc2626;
+      border-radius: 5px;
+      pointer-events: none;
+    }
+    .route-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 12;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-7xl mx-auto p-3 sm:p-4 space-y-3">
+
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border)]">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="mono text-xs font-bold px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">SCOUT</span>
+          <h1 class="text-base sm:text-lg font-semibold tracking-tight">Mission Control · Warstwa decyzyjna i planowanie dogrywki</h1>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+          Prompt konfiguruje misję → lekki model skanuje teren → silnik SCOUT wyznacza najgorętsze punkty, trasę dogrywki i eksportuje plik misji.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span id="modeBadge" class="mono px-2 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]">Tryb: Offline</span>
+        <button id="btnExportKml" class="px-2.5 py-1.5 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">
+          Pobierz trasę (.KML)
+        </button>
+        <button id="btnExportJson" class="px-2.5 py-1.5 rounded font-medium border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)] cursor-pointer">
+          Raport (.JSON)
+        </button>
+      </div>
+    </header>
+
+    <!-- 1. Prompt & Mission Setup -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">1. Konfiguracja misji (Prompt → klasy, ryzyko, sprzęt)</span>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <span class="text-[var(--muted-foreground)]">Case:</span>
+          <button data-preset="bridges" class="preset-btn px-2.5 py-1 rounded border border-[var(--border)] hover:bg-[var(--secondary)] cursor-pointer font-medium">Most żelbetowy (MCDS)</button>
+          <button data-preset="pv" class="preset-btn px-2.5 py-1 rounded border border-[var(--border)] hover:bg-[var(--secondary)] cursor-pointer font-medium">Farma PV (Raptor Maps)</button>
+          <button data-preset="terrain" class="preset-btn px-2.5 py-1 rounded border border-[var(--border)] hover:bg-[var(--secondary)] cursor-pointer font-medium">Teren 2×UAV + 2×UGV</button>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row gap-2">
+        <textarea id="promptInput" rows="2" class="flex-1 text-xs sm:text-sm p-2 rounded border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] focus:outline-none focus:ring-1 focus:ring-[var(--primary)]" placeholder="Opisz zadanie, co jest krytyczne i jaki masz sprzęt..."></textarea>
+        <button id="btnCompile" class="sm:w-40 px-3 py-2 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer shrink-0">
+          Zastosuj prompt
+        </button>
+      </div>
+
+      <div id="compiledSummary" class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted-foreground)]"></div>
+    </section>
+
+    <!-- 2. Controls & Data Generator Strip -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs">
+      <div class="md:col-span-5 flex flex-wrap items-center gap-2">
+        <span class="font-semibold text-[var(--muted-foreground)]">Dane:</span>
+        <select id="scenarioSelect" class="px-2 py-1 rounded border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] max-w-full"></select>
+        <button id="btnGenerate" class="px-2.5 py-1 rounded font-medium border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90 cursor-pointer">
+          Generuj nową scenę
+        </button>
+        <label class="flex items-center gap-1 text-[var(--muted-foreground)]">
+          Wady:
+          <input id="faultRateSlider" type="range" min="10" max="55" step="5" value="35" class="w-16 accent-[var(--primary)]" />
+          <span id="faultRateVal" class="mono text-[var(--foreground)]">35%</span>
+        </label>
+      </div>
+
+      <div class="md:col-span-7 flex flex-wrap items-center justify-start md:justify-end gap-x-4 gap-y-2">
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          Budżet dogrywki
+          <input id="budgetSlider" type="range" min="0" max="50" step="5" value="20" class="w-20 accent-[var(--primary)]" />
+          <span id="budgetVal" class="mono text-[var(--foreground)] w-8">20%</span>
+        </label>
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          Koszt przeoczenia
+          <input id="missCostSlider" type="range" min="5" max="30" step="1" value="20" class="w-20 accent-[var(--primary)]" />
+          <span id="missCostVal" class="mono text-[var(--foreground)] w-6">20</span>
+        </label>
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          Koszt eskalacji
+          <input id="escCostSlider" type="range" min="0.5" max="4.0" step="0.1" value="1.5" class="w-20 accent-[var(--primary)]" />
+          <span id="escCostVal" class="mono text-[var(--foreground)] w-7">1.5</span>
+        </label>
+        <label class="flex items-center gap-1.5 cursor-pointer select-none">
+          <input id="calToggle" type="checkbox" checked class="accent-[var(--primary)]" />
+          <span>Kalibracja <span id="tempVal" class="mono text-[var(--muted-foreground)]">(T=2.45)</span></span>
+        </label>
+        <label id="stage2Wrap" class="flex items-center gap-1.5 cursor-pointer select-none">
+          <input id="stage2Toggle" type="checkbox" checked class="accent-[var(--primary)]" />
+          <span>Dogrywka Etap 2</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 3. Main Split: Spatial Map + Inspector/Comparison -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+
+      <!-- Left: Spatial Inspection Map & Route -->
+      <section class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2.5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="mapTitle" class="text-sm font-semibold">Mapa obiektu i trasa dogrywki</h2>
+            <p id="mapSubtitle" class="text-xs text-[var(--muted-foreground)]"></p>
+          </div>
+          <div class="flex flex-wrap gap-1 text-xs">
+            <button data-view="scout" class="view-btn px-2 py-1 rounded border border-[var(--border)] cursor-pointer font-medium">Decyzja SCOUT</button>
+            <button data-view="conf" class="view-btn px-2 py-1 rounded border border-[var(--border)] cursor-pointer font-medium">Próg pewności</button>
+            <button data-view="risk" class="view-btn px-2 py-1 rounded border border-[var(--border)] cursor-pointer font-medium">Mapa ryzyka</button>
+            <button data-view="gt" class="view-btn px-2 py-1 rounded border border-[var(--border)] cursor-pointer font-medium">Prawda (GT)</button>
+          </div>
+        </div>
+
+        <!-- Legend -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] pb-1 border-b border-[var(--border)]">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-600"></span>Auto OK</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500"></span>Auto wada</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-600"></span>Dogrywka (trasa)</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-violet-600"></span>Eskalacja (człowiek/NDT)</span>
+            <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-sm border-2 border-red-600"></span>Przeoczenie krytyczne</span>
+          </div>
+          <label class="flex items-center gap-1.5 cursor-pointer select-none">
+            <input id="routeToggle" type="checkbox" checked class="accent-[var(--primary)]" />
+            <span>Pokaż trasę</span>
+          </label>
+        </div>
+
+        <!-- Grid + SVG Route Overlay -->
+        <div class="relative w-full">
+          <div id="mapGrid" class="grid gap-1.5 w-full"></div>
+          <svg id="routeSvg" class="route-svg" viewBox="0 0 1000 600" preserveAspectRatio="none"></svg>
+        </div>
+
+        <!-- Route & Quick Jump Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)] text-xs">
+          <div id="routeReadout" class="mono text-[var(--muted-foreground)]"></div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnNextRescued" class="px-2 py-1 rounded border border-emerald-600/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium cursor-pointer">
+              Uratowane krytyczne: <span id="rescuedCount" class="mono">0</span> →
+            </button>
+            <button id="btnNextSaved" class="px-2 py-1 rounded border border-sky-600/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-medium cursor-pointer">
+              Oszczędzone kontrole: <span id="savedCount" class="mono">0</span> →
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Live KPI Comparison + Cell Inspector -->
+      <aside class="lg:col-span-5 space-y-3 min-w-0">
+
+        <!-- Comparison Table -->
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">Porównanie na żywo (ten sam detektor AI)</h2>
+            <span id="deltaBadge" class="mono text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs border-collapse">
+              <thead>
+                <tr class="border-b border-[var(--border)] text-left text-[var(--muted-foreground)]">
+                  <th class="py-1.5 pr-2 font-medium">Polityka</th>
+                  <th class="py-1.5 px-2 font-medium text-right">Eskalacja</th>
+                  <th class="py-1.5 px-2 font-medium text-right">Przeocz. kryt.</th>
+                  <th class="py-1.5 px-2 font-medium text-right">Fałsz. alarmy</th>
+                  <th class="py-1.5 pl-2 font-medium text-right">Koszt / pkt</th>
+                </tr>
+              </thead>
+              <tbody id="kpiBody" class="mono"></tbody>
+            </table>
+          </div>
+          <p id="kpiNote" class="text-xs text-[var(--muted-foreground)]"></p>
+        </section>
+
+        <!-- Cell Inspector -->
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">Inspektor punktu <span id="cellTitle" class="mono text-[var(--muted-foreground)]">#0</span></h2>
+            <span id="cellStatusPill" class="text-xs font-semibold px-2 py-0.5 rounded"></span>
+          </div>
+
+          <div class="grid grid-cols-12 gap-3 items-start">
+            <div class="col-span-5">
+              <div id="cellPreview" class="w-full aspect-square rounded border border-[var(--border)] overflow-hidden bg-[var(--background)] flex items-center justify-center text-xs text-[var(--muted-foreground)]">
+                Kliknij pole na mapie
+              </div>
+              <div id="cellMeta" class="mt-1.5 text-xs text-[var(--muted-foreground)] space-y-0.5"></div>
+            </div>
+            <div class="col-span-7 space-y-2 min-w-0">
+              <div id="cellVerdict" class="text-xs p-2 rounded border border-[var(--border)] bg-[var(--background)] space-y-1"></div>
+              <div>
+                <div class="text-xs font-medium text-[var(--muted-foreground)] mb-1">Rozkład prawdopodobieństw (Top 4 · po kalibracji vs surowe)</div>
+                <div id="probBars" class="space-y-1.5"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </aside>
+    </div>
+  </div>
+
+  <!--__EMBEDDED_DATA__-->
+
+  <script>
+  (() => {
+    const PRESETS = {
+      bridges: {
+        prompt: "Przeszukaj przęsło mostu żelbetowego pod kątem pęknięć, odspojeń betonu i odsłoniętego zbrojenia. Wykwity i łuszczenie są niegroźne. Masz 1 drona RGB (szybki przelot) i ekipę NDT / podnośnik; budżet dogrywki 20%, bardzo wysoki koszt przeoczenia wady konstrukcyjnej.",
+        domain: "bridges",
+        title: "Inspekcja mostu żelbetowego (MCDS · 9 klas)",
+        classes: ["NoDefect","Efflorescence","Scaling","General","RustStaining","Cracks","Spalling","Spalling_ExposedReinforcement","Spalling_ExposedReinforcement_RustStaining"],
+        critical: ["Spalling","Spalling_ExposedReinforcement","Spalling_ExposedReinforcement_RustStaining"],
+        moderate: ["RustStaining","Cracks"],
+        benign: ["NoDefect","Efflorescence","Scaling","General"],
+        agents: ["UAV-1 (RGB + zoom)", "NDT-1 (Podnośnik / inspektor)"],
+        temp: 2.45,
+        missCost: 20,
+        falseAlarmCost: 4,
+        escCost: 1.5,
+        budgetPct: 20,
+        speedMps: 6.0,
+      },
+      pv: {
+        prompt: "Sprawdź farmę fotowoltaiczną pod kątem hotspotów, spalonych diod, pęknięć i martwych modułów. Cień, trawa i zabrudzenia to niski priorytet. Masz 1 drona DJI M30T (szybki przelot Overview + dogrywka z bliska) i elektryka w terenie; budżet dogrywki 25%.",
+        domain: "pv",
+        title: "Inspekcja farmy fotowoltaicznej (Raptor Maps · 12 klas)",
+        classes: ["No-Anomaly","Vegetation","Shadowing","Soiling","Cell","Diode","Hot-Spot","Cell-Multi","Cracking","Offline-Module","Hot-Spot-Multi","Diode-Multi"],
+        critical: ["Cell-Multi","Cracking","Offline-Module","Hot-Spot-Multi","Diode-Multi"],
+        moderate: ["Cell","Diode","Hot-Spot"],
+        benign: ["No-Anomaly","Vegetation","Shadowing","Soiling"],
+        agents: ["UAV-1 (DJI M30T IR+RGB)", "O&M-1 (Elektryk / I-V)"],
+        temp: 1.10,
+        missCost: 15,
+        falseAlarmCost: 4,
+        escCost: 1.5,
+        budgetPct: 25,
+        speedMps: 8.0,
+      },
+      terrain: {
+        prompt: "Zbuduj mapę terenu (gleba, niska roślinność, skały) przed przejazdem konwoju. Skały są krytyczną przeszkodą dla łazika. Masz 2 drony RGB do szybkiego skanu i 2 łaziki z LiDAR-em do weryfikacji; budżet weryfikacji 25%.",
+        domain: "terrain",
+        title: "Mapowanie terenu 2× UAV RGB + 2× UGV LiDAR (phdsim)",
+        classes: ["exposed_soil","low_vegetation","rock"],
+        critical: ["rock"],
+        moderate: [],
+        benign: ["exposed_soil","low_vegetation"],
+        agents: ["UAV-1, UAV-2 (X500 RGB)", "UGV-1, UGV-2 (Łaziki LiDAR)"],
+        temp: 1.45,
+        missCost: 10,
+        falseAlarmCost: 3,
+        escCost: 0.8,
+        budgetPct: 25,
+        speedMps: 3.0,
+      },
+    };
+
+    const LABELS_PL = {
+      NoDefect: "Brak wady",
+      Efflorescence: "Wykwity (kosm.)",
+      Scaling: "Łuszczenie (kosm.)",
+      General: "Ślad pow. (kosm.)",
+      RustStaining: "Zaciek rdzy",
+      Cracks: "Pęknięcie betonu",
+      Spalling: "Odspojenie betonu",
+      Spalling_ExposedReinforcement: "Odsłonięte zbrojenie",
+      Spalling_ExposedReinforcement_RustStaining: "Odsł. skorod. zbrojenie",
+      "No-Anomaly": "Panel OK",
+      Vegetation: "Trawa / roślinność",
+      Shadowing: "Cień",
+      Soiling: "Zabrudzenie",
+      Cell: "Hot-spot (1 ogniwo)",
+      Diode: "Spalona dioda (1/3)",
+      "Hot-Spot": "Hot-spot (thin-film)",
+      "Cell-Multi": "Hot-spot (wiele ogniw)",
+      Cracking: "Pęknięcie panelu",
+      "Offline-Module": "Martwy moduł",
+      "Hot-Spot-Multi": "Wiele hot-spotów",
+      "Diode-Multi": "Spalone diody (2/3)",
+      exposed_soil: "Gleba",
+      low_vegetation: "Roślinność",
+      rock: "Skała (krytyczna)",
+    };
+
+    let allScenarios = [];
+    let currentScenario = null;
+    let currentSetup = null;
+    let lastResult = null;
+    let selectedCellIdx = 0;
+    let activeView = "scout";
+    let serverMode = false;
+    let rescuedCursor = 0;
+    let savedCursor = 0;
+    let customGenCounter = 1;
+
+    const $ = (id) => document.getElementById(id);
+
+    function scaleProbs(probs, temp) {
+      if (!temp || Math.abs(temp - 1.0) < 1e-6) return probs.slice();
+      const logits = probs.map((p) => Math.log(Math.max(p, 1e-12)) / temp);
+      const peak = Math.max(...logits);
+      const exps = logits.map((v) => Math.exp(v - peak));
+      const sum = exps.reduce((a, b) => a + b, 0);
+      return exps.map((v) => v / sum);
+    }
+
+    function buildLossMatrix(setup) {
+      const classes = setup.classes;
+      const k = classes.length;
+      const crit = new Set(setup.critical);
+      const mod = new Set(setup.moderate);
+      const benign = new Set(setup.benign);
+      const missCrit = setup.missCost;
+      const missMod = Math.max(2.0, +(0.55 * missCrit).toFixed(2));
+      const falseAlarm = setup.falseAlarmCost;
+      const mat = Array.from({ length: k }, (_, i) =>
+        Array.from({ length: k }, (_, j) => (i === j ? 0.0 : 1.0))
+      );
+      for (let i = 0; i < k; i++) {
+        for (let j = 0; j < k; j++) {
+          if (i === j) continue;
+          const ti = classes[i], pj = classes[j];
+          if (crit.has(ti)) {
+            if (benign.has(pj)) mat[i][j] = missCrit;
+            else if (mod.has(pj)) mat[i][j] = Math.max(2.0, +(0.2 * missCrit).toFixed(2));
+          } else if (mod.has(ti)) {
+            if (benign.has(pj)) mat[i][j] = missMod;
+            else if (crit.has(pj)) mat[i][j] = 1.5;
+          } else if (benign.has(ti)) {
+            if (crit.has(pj) || mod.has(pj)) mat[i][j] = falseAlarm;
+            else if (ti === "No-Anomaly" || ti === "NoDefect") mat[i][j] = 1.5;
+            else if (pj === "No-Anomaly" || pj === "NoDefect") mat[i][j] = 1.5;
+          }
+        }
+      }
+      return { mat, critThreshold: Math.min(10.0, missMod) };
+    }
+
+    function bayesDecide(probs, classes, mat, escCost) {
+      let bestJ = 0, bestRisk = Infinity;
+      for (let j = 0; j < classes.length; j++) {
+        let r = 0;
+        for (let i = 0; i < classes.length; i++) r += probs[i] * mat[i][j];
+        if (r < bestRisk) { bestRisk = r; bestJ = j; }
+      }
+      const bestLabel = classes[bestJ];
+      return {
+        action: bestRisk <= escCost ? "auto" : "escalate",
+        label: bestRisk <= escCost ? bestLabel : null,
+        bestAutoLabel: bestLabel,
+        bestAutoRisk: bestRisk,
+      };
+    }
+
+    function planRoute2Opt(points) {
+      if (!points.length) return { ordered: [], distanceM: 0 };
+      const rem = points.slice();
+      const route = [];
+      let cx = 0, cy = 0;
+      while (rem.length) {
+        let bi = 0, bd = Infinity;
+        for (let i = 0; i < rem.length; i++) {
+          const d = (rem[i].x - cx) ** 2 + (rem[i].y - cy) ** 2;
+          if (d < bd) { bd = d; bi = i; }
+        }
+        const nxt = rem.splice(bi, 1)[0];
+        route.push(nxt);
+        cx = nxt.x; cy = nxt.y;
+      }
+      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const depot = { x: 0, y: 0 };
+      for (let iter = 0; iter < 20 && route.length >= 4; iter++) {
+        let improved = false;
+        for (let i = 0; i < route.length - 2; i++) {
+          const prev = i === 0 ? depot : route[i - 1];
+          for (let j = i + 2; j < route.length; j++) {
+            const nxt = j === route.length - 1 ? depot : route[j + 1];
+            if (dist(prev, route[j]) + dist(route[i], nxt) + 1e-6 < dist(prev, route[i]) + dist(route[j], nxt)) {
+              const seg = route.slice(i, j + 1).reverse();
+              route.splice(i, seg.length, ...seg);
+              improved = true;
+            }
+          }
+        }
+        if (!improved) break;
+      }
+      let total = 0, prev = depot;
+      for (const p of route) { total += dist(prev, p); prev = p; }
+      total += dist(prev, depot);
+      return { ordered: route, distanceM: total };
+    }
+
+    function compilePromptClient(text) {
+      const low = (text || "").toLowerCase();
+      let domain = currentSetup ? currentSetup.domain : "bridges";
+      if (/most|wiadukt|beton|zbrojen|odspoj|bridge|concrete|spall|rebar/.test(low)) domain = "bridges";
+      else if (/pv|fotowolt|panel|solar|hotspot|diod|farm/.test(low)) domain = "pv";
+      else if (/teren|skał|skal|łazik|lazik|lidar|gleb|terrain|rover|rock/.test(low)) domain = "terrain";
+
+      const p = PRESETS[domain];
+      const pctMatch = low.match(/(\d{1,2})\s*%/);
+      const budgetPct = pctMatch ? Math.max(0, Math.min(50, parseInt(pctMatch[1], 10))) : p.budgetPct;
+      const strict = /krytycz|bezpiecz|zero przeocz|bardzo wysok|piln|critical/.test(low);
+      const frugal = /oszczęd|tani|mały budżet|budget/.test(low);
+      let escCost = p.escCost;
+      if (strict && !frugal) escCost = domain === "terrain" ? 0.75 : 1.3;
+      else if (frugal && !strict) escCost = domain === "terrain" ? 1.2 : 2.2;
+
+      return {
+        ...p,
+        prompt: text || p.prompt,
+        budgetPct,
+        escCost,
+        calEnabled: true,
+        useStage2: true,
+      };
+    }
+
+    function evaluateClient(scenario, setup) {
+      const classes = setup.classes;
+      const { mat, critThreshold } = buildLossMatrix(setup);
+      const clsIdx = Object.fromEntries(classes.map((c, i) => [c, i]));
+      const hazardSet = new Set([...setup.critical, ...setup.moderate]);
+      const cells = scenario.cells;
+      const n = cells.length;
+      const temp1 = setup.calEnabled ? (setup.domain === "terrain" ? 0.95 : setup.temp) : 1.0;
+      const temp2 = setup.calEnabled ? setup.temp : 1.0;
+
+      const s1Risks = [], rawConfs = [], rawArgmax = [], cal1List = [];
+      for (let i = 0; i < n; i++) {
+        const rp = cells[i].probs;
+        const cp = scaleProbs(rp, temp1);
+        cal1List.push(cp);
+        let topI = 0;
+        for (let j = 1; j < rp.length; j++) if (rp[j] > rp[topI]) topI = j;
+        rawConfs.push(rp[topI]);
+        rawArgmax.push(classes[topI]);
+        s1Risks.push(bayesDecide(cp, classes, mat, setup.escCost).bestAutoRisk);
+      }
+
+      const kRescan = Math.round((n * setup.budgetPct) / 100);
+      const orderRisk = [...Array(n).keys()].sort((a, b) => s1Risks[b] - s1Risks[a] || a - b);
+      const rescanSet = new Set(orderRisk.slice(0, kRescan));
+      const hasS2 = setup.useStage2 && scenario.has_stage2;
+
+      const outCells = [];
+      const escIndices = [];
+      let scoutLoss = 0, scoutCrit = 0, scoutFA = 0;
+
+      for (let i = 0; i < n; i++) {
+        const rescanned = rescanSet.has(i);
+        const effRaw = rescanned && hasS2 && cells[i].stage2_probs ? cells[i].stage2_probs : cells[i].probs;
+        const effCal = rescanned && hasS2 && cells[i].stage2_probs ? scaleProbs(cells[i].stage2_probs, temp2) : cal1List[i];
+        const dec = bayesDecide(effCal, classes, mat, setup.escCost);
+        if (dec.action === "escalate") escIndices.push(i);
+
+        let bucket = "auto_ok";
+        if (dec.action === "escalate") bucket = "escalate";
+        else if (rescanned) bucket = "rescan_resolved";
+        else if (hazardSet.has(dec.label)) bucket = "auto_fault";
+
+        const gt = cells[i].ground_truth;
+        const lVal = dec.action === "escalate" ? setup.escCost : mat[clsIdx[gt]][clsIdx[dec.label]];
+        const cMiss = dec.action === "auto" && lVal >= critThreshold;
+        const fAlarm = dec.action === "auto" && !hazardSet.has(gt) && hazardSet.has(dec.label);
+        scoutLoss += lVal;
+        if (cMiss) scoutCrit++;
+        if (fAlarm) scoutFA++;
+
+        outCells.push({
+          ...cells[i],
+          bucket,
+          rescanned,
+          action: dec.action,
+          label: dec.label,
+          bestAutoLabel: dec.bestAutoLabel,
+          bestAutoRisk: dec.bestAutoRisk,
+          stage1Risk: s1Risks[i],
+          rawArgmax: rawArgmax[i],
+          rawConf: rawConfs[i],
+          effRaw,
+          effCal,
+          critMiss: cMiss,
+          falseAlarm: fAlarm,
+          lossVal: lVal,
+        });
+      }
+
+      // Matched-budget Confidence baseline (same escalation count as SCOUT)
+      const kEsc = escIndices.length;
+      const confOrder = [...Array(n).keys()].sort((a, b) => rawConfs[a] - rawConfs[b] || a - b);
+      const confEscSet = new Set(confOrder.slice(0, kEsc));
+
+      let confLoss = 0, confCrit = 0, confFA = 0, argLoss = 0, argCrit = 0, argFA = 0;
+      const rescued = [], savedEffort = [];
+
+      for (let i = 0; i < n; i++) {
+        const gt = cells[i].ground_truth;
+        const pr = rawArgmax[i];
+        const la = mat[clsIdx[gt]][clsIdx[pr]];
+        argLoss += la;
+        if (la >= critThreshold) argCrit++;
+        if (!hazardSet.has(gt) && hazardSet.has(pr)) argFA++;
+
+        const confEsc = confEscSet.has(i);
+        outCells[i].confEscalated = confEsc;
+        outCells[i].confCritMiss = !confEsc && la >= critThreshold;
+
+        if (confEsc) {
+          confLoss += setup.escCost;
+        } else {
+          confLoss += la;
+          if (la >= critThreshold) {
+            confCrit++;
+            if (!outCells[i].critMiss) rescued.push(i);
+          }
+          if (!hazardSet.has(gt) && hazardSet.has(pr)) confFA++;
+        }
+
+        if (confEsc && outCells[i].action === "auto" && !hazardSet.has(gt) && !outCells[i].falseAlarm) {
+          savedEffort.push(i);
+        }
+      }
+
+      const routeTargets = rescanSet.size > 0 ? [...rescanSet] : escIndices;
+      const routePts = routeTargets.map((idx) => ({
+        idx,
+        row: cells[idx].row,
+        col: cells[idx].col,
+        x: cells[idx].x_m,
+        y: cells[idx].y_m,
+      }));
+      const route = planRoute2Opt(routePts);
+      const estMin = ((route.distanceM / setup.speedMps + routePts.length * 4.0) / 60.0).toFixed(1);
+
+      return {
+        cells: outCells,
+        route,
+        estMin,
+        rescued,
+        savedEffort,
+        kpi: {
+          n,
+          kEsc,
+          kRescan,
+          escPct: (100 * kEsc / n).toFixed(1),
+          scout: { loss: scoutLoss / n, crit: scoutCrit, fa: scoutFA },
+          conf: { loss: confLoss / n, crit: confCrit, fa: confFA },
+          argmax: { loss: argLoss / n, crit: argCrit, fa: argFA },
+        },
+      };
+    }
+
+    function generateResampledScenario(domain, faultRatePct) {
+      // Sample a fresh realistic spatial grid from all loaded real-data cells of that domain
+      const pool = [];
+      for (const sc of allScenarios) {
+        if (sc.domain === domain) {
+          for (const c of sc.cells) pool.push(c);
+        }
+      }
+      if (!pool.length) return currentScenario;
+      const base = allScenarios.find((s) => s.domain === domain);
+      const hazardSet = new Set([...PRESETS[domain].critical, ...PRESETS[domain].moderate]);
+      const haz = pool.filter((c) => hazardSet.has(c.ground_truth));
+      const ben = pool.filter((c) => !hazardSet.has(c.ground_truth));
+      const rows = base.grid_rows, cols = base.grid_cols, n = rows * cols;
+      const nHaz = Math.min(haz.length, Math.max(3, Math.round((n * faultRatePct) / 100)));
+      const pick = (arr, cnt) => {
+        const copy = arr.slice();
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        const res = [];
+        while (res.length < cnt && copy.length) res.push(copy[res.length % copy.length]);
+        return res;
+      };
+      const chosen = [...pick(haz, nHaz), ...pick(ben, n - nHaz)];
+      for (let i = chosen.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+      }
+      const seed = 900 + customGenCounter++;
+      const cells = chosen.slice(0, n).map((src, idx) => {
+        const r = Math.floor(idx / cols), c = idx % cols;
+        return {
+          ...src,
+          index: idx,
+          row: r,
+          col: c,
+          x_m: +((c + 0.5) * base.cell_size_m).toFixed(2),
+          y_m: +((r + 0.5) * base.cell_size_m).toFixed(2),
+        };
+      });
+      return {
+        ...base,
+        id: `${domain}_gen_${seed}`,
+        seed,
+        label: `${PRESETS[domain].title.split("(")[0].trim()} (wygenerowano #${seed} · ${faultRatePct}% wad)`,
+        cells,
+      };
+    }
+
+    function renderAll() {
+      if (!currentScenario || !currentSetup) return;
+      lastResult = evaluateClient(currentScenario, currentSetup);
+      renderCompiledBar();
+      renderMap();
+      renderKpis();
+      renderInspector(Math.min(selectedCellIdx, lastResult.cells.length - 1));
+    }
+
+    function renderCompiledBar() {
+      const s = currentSetup;
+      const critNames = s.critical.map((c) => LABELS_PL[c] || c).slice(0, 3).join(", ");
+      const pills = [
+        `Domena: <strong class="text-[var(--foreground)]">${s.domain.toUpperCase()}</strong>`,
+        `Klasy: <strong class="text-[var(--foreground)]">${s.classes.length}</strong>`,
+        `Krytyczne: <strong class="text-[var(--foreground)]">${critNames}${s.critical.length > 3 ? "…" : ""}</strong>`,
+        `Sprzęt: <strong class="text-[var(--foreground)]">${s.agents.join(" + ")}</strong>`,
+      ];
+      $("compiledSummary").innerHTML = pills
+        .map((p) => `<span class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">${p}</span>`)
+        .join("");
+
+      $("tempVal").textContent = `(T=${s.temp.toFixed(2)})`;
+      $("stage2Wrap").style.display = currentScenario.has_stage2 ? "flex" : "none";
+      document.querySelectorAll(".preset-btn").forEach((b) => {
+        const active = b.dataset.preset === s.domain;
+        b.style.borderColor = active ? "var(--primary)" : "var(--border)";
+        b.style.background = active ? "var(--secondary)" : "transparent";
+      });
+      document.querySelectorAll(".view-btn").forEach((b) => {
+        const active = b.dataset.view === activeView;
+        b.style.background = active ? "var(--primary)" : "transparent";
+        b.style.color = active ? "var(--primary-foreground)" : "var(--foreground)";
+      });
+    }
+
+    function tileStyle(cell) {
+      const haz = new Set([...currentSetup.critical, ...currentSetup.moderate]);
+      if (activeView === "scout") {
+        if (cell.bucket === "escalate") return { border: "#7c3aed", badge: "ESK", bg: "rgba(124,58,237,0.85)", miss: cell.critMiss };
+        if (cell.bucket === "rescan_resolved") return { border: "#0284c7", badge: "DOG", bg: "rgba(2,132,199,0.85)", miss: cell.critMiss };
+        if (cell.bucket === "auto_fault") return { border: "#d97706", badge: "WADA", bg: "rgba(217,119,6,0.88)", miss: cell.critMiss };
+        return { border: "#059669", badge: "OK", bg: "rgba(5,150,105,0.75)", miss: cell.critMiss };
+      }
+      if (activeView === "conf") {
+        if (cell.confEscalated) return { border: "#7c3aed", badge: "ESK", bg: "rgba(124,58,237,0.85)", miss: false };
+        if (haz.has(cell.rawArgmax)) return { border: "#d97706", badge: "WADA", bg: "rgba(217,119,6,0.85)", miss: cell.confCritMiss };
+        return { border: "#059669", badge: "OK", bg: "rgba(5,150,105,0.72)", miss: cell.confCritMiss };
+      }
+      if (activeView === "risk") {
+        const norm = Math.min(1, cell.stage1Risk / Math.max(3.5, currentSetup.escCost * 2.5));
+        const hue = Math.round((1 - norm) * 140);
+        return { border: `hsl(${hue},75%,42%)`, badge: cell.stage1Risk.toFixed(1), bg: `hsla(${hue},75%,38%,0.88)`, miss: false };
+      }
+      // GT view
+      const isCrit = currentSetup.critical.includes(cell.ground_truth);
+      const isMod = currentSetup.moderate.includes(cell.ground_truth);
+      if (isCrit) return { border: "#dc2626", badge: "KRYT", bg: "rgba(220,38,38,0.88)", miss: false };
+      if (isMod) return { border: "#d97706", badge: "WADA", bg: "rgba(217,119,6,0.85)", miss: false };
+      return { border: "#16a34a", badge: "OK", bg: "rgba(22,163,74,0.72)", miss: false };
+    }
+
+    function renderMap() {
+      const sc = currentScenario;
+      const grid = $("mapGrid");
+      grid.style.gridTemplateColumns = `repeat(${sc.grid_cols}, minmax(0, 1fr))`;
+      $("mapTitle").textContent = currentSetup.title;
+      $("mapSubtitle").textContent = sc.source_info;
+
+      grid.innerHTML = lastResult.cells
+        .map((cell) => {
+          const st = tileStyle(cell);
+          const sel = cell.index === selectedCellIdx ? " selected" : "";
+          const bgContent = cell.thumb_b64
+            ? `<img src="${cell.thumb_b64}" alt="" class="w-full h-full object-cover block" />`
+            : `<div class="w-full h-full" style="background:${cell.swatch || '#94a3b8'}"></div>`;
+          const missHtml = st.miss ? `<div class="tile-miss-ring"></div>` : "";
+          return `
+            <div class="grid-tile${sel}" data-idx="${cell.index}" style="border: 2px solid ${st.border}">
+              ${bgContent}
+              <span class="tile-badge text-white" style="background:${st.bg}">${st.badge}</span>
+              ${missHtml}
+            </div>`;
+        })
+        .join("");
+
+      grid.querySelectorAll(".grid-tile").forEach((el) => {
+        el.addEventListener("click", () => {
+          selectedCellIdx = parseInt(el.dataset.idx, 10);
+          grid.querySelectorAll(".grid-tile").forEach((t) => t.classList.remove("selected"));
+          el.classList.add("selected");
+          renderInspector(selectedCellIdx);
+        });
+      });
+
+      renderRouteSvg();
+      const rt = lastResult.route;
+      $("routeReadout").textContent = `Trasa dogrywki: ${rt.ordered.length} pkt · ${rt.distanceM.toFixed(0)} m · ~${lastResult.estMin} min`;
+      $("rescuedCount").textContent = lastResult.rescued.length;
+      $("savedCount").textContent = lastResult.savedEffort.length;
+    }
+
+    function renderRouteSvg() {
+      const svg = $("routeSvg");
+      if (!$("routeToggle").checked || activeView === "gt") {
+        svg.innerHTML = "";
+        return;
+      }
+      const sc = currentScenario;
+      const pts = lastResult.route.ordered;
+      if (!pts.length) { svg.innerHTML = ""; return; }
+
+      const toSvg = (col, row) => [
+        ((col + 0.5) / sc.grid_cols) * 1000,
+        ((row + 0.5) / sc.grid_rows) * 600,
+      ];
+      const depot = [14, 14];
+      const poly = [depot, ...pts.map((p) => toSvg(p.col, p.row)), depot];
+      const pathD = poly.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+
+      const circles = pts
+        .map((p, i) => {
+          const [x, y] = toSvg(p.col, p.row);
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10" fill="#0284c7" stroke="#ffffff" stroke-width="2" />
+                  <text x="${x.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="monospace">${i + 1}</text>`;
+        })
+        .join("");
+
+      svg.innerHTML = `
+        <path d="${pathD}" fill="none" stroke="#ffffff" stroke-width="5" stroke-opacity="0.8" stroke-linejoin="round" />
+        <path d="${pathD}" fill="none" stroke="#0284c7" stroke-width="2.6" stroke-dasharray="7 4" stroke-linejoin="round" />
+        <rect x="4" y="4" width="20" height="20" rx="4" fill="#0f172a" stroke="#ffffff" stroke-width="2" />
+        <text x="14" y="18" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700" font-family="monospace">S</text>
+        ${circles}
+      `;
+    }
+
+    function renderKpis() {
+      const k = lastResult.kpi;
+      const rows = [
+        { name: "Surowy model (argmax)", esc: "0.0%", crit: k.argmax.crit, fa: k.argmax.fa, loss: k.argmax.loss, hi: false },
+        { name: "Próg pewności (baseline)", esc: `${k.escPct}%`, crit: k.conf.crit, fa: k.conf.fa, loss: k.conf.loss, hi: false },
+        { name: "SCOUT (nasz moduł)", esc: `${k.escPct}%`, crit: k.scout.crit, fa: k.scout.fa, loss: k.scout.loss, hi: true },
+      ];
+      $("kpiBody").innerHTML = rows
+        .map((r) => `
+          <tr class="border-b border-[var(--border)] ${r.hi ? 'font-bold bg-[var(--secondary)]' : ''}">
+            <td class="py-1.5 pr-2 font-sans">${r.name}</td>
+            <td class="py-1.5 px-2 text-right">${r.esc}</td>
+            <td class="py-1.5 px-2 text-right ${r.crit > 0 && !r.hi ? 'text-red-600 dark:text-red-400' : (r.hi && r.crit === 0 ? 'text-emerald-600 dark:text-emerald-400' : '')}">${r.crit}</td>
+            <td class="py-1.5 px-2 text-right">${r.fa}</td>
+            <td class="py-1.5 pl-2 text-right">${r.loss.toFixed(3)}</td>
+          </tr>`)
+        .join("");
+
+      const critDiff = k.conf.crit - k.scout.crit;
+      const lossPct = k.conf.loss > 0 ? Math.round(((k.conf.loss - k.scout.loss) / k.conf.loss) * 100) : 0;
+      $("deltaBadge").textContent = critDiff >= 0
+        ? `-${critDiff} przeocz. kryt. · ${lossPct >= 0 ? '-' : '+'}${Math.abs(lossPct)}% kosztu`
+        : `${critDiff} przeocz. · ${lossPct}% kosztu`;
+
+      $("kpiNote").textContent =
+        `Na dokładnie tych samych ${k.n} punktach i tym samym budżecie weryfikacji (${k.kEsc} eskalacji), SCOUT zmniejsza krytyczne przeoczenia z ${k.conf.crit} do ${k.scout.crit} (vs ${k.argmax.crit} przy samym detektorze).`;
+    }
+
+    function renderInspector(idx) {
+      const cell = lastResult.cells[idx];
+      if (!cell) return;
+      $("cellTitle").textContent = `${cell.zone_label || '#' + idx} (#${idx})`;
+
+      const pill = $("cellStatusPill");
+      if (cell.action === "escalate") {
+        pill.textContent = "ESKALACJA → człowiek / NDT";
+        pill.className = "text-xs font-semibold px-2 py-0.5 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300";
+      } else if (cell.rescanned) {
+        pill.textContent = "DOGRYWKA → zamknięto";
+        pill.className = "text-xs font-semibold px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300";
+      } else {
+        pill.textContent = "ZAMKNIĘTO AUTO";
+        pill.className = "text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+      }
+
+      $("cellPreview").innerHTML = cell.thumb_b64
+        ? `<img src="${cell.thumb_b64}" alt="" class="w-full h-full object-cover" />`
+        : `<div class="w-full h-full flex items-center justify-center font-mono text-white font-bold" style="background:${cell.swatch}">${LABELS_PL[cell.ground_truth] || cell.ground_truth}</div>`;
+
+      $("cellMeta").innerHTML = `
+        <div>Pozycja: <span class="mono text-[var(--foreground)]">(${cell.x_m}m, ${cell.y_m}m)</span></div>
+        <div>Prawda (offline GT): <strong class="text-[var(--foreground)]">${LABELS_PL[cell.ground_truth] || cell.ground_truth}</strong></div>
+        <div>Ryzyko auto-zamknięcia: <span class="mono text-[var(--foreground)]">${cell.bestAutoRisk.toFixed(2)}</span> (próg ${currentSetup.escCost.toFixed(1)})</div>
+      `;
+
+      const scoutStr = cell.action === "escalate"
+        ? "wysyła do weryfikacji (zbyt duże ryzyko błędu)"
+        : `zamyka jako <strong>${LABELS_PL[cell.label] || cell.label}</strong>`;
+      const confStr = cell.confEscalated
+        ? "wysyła do weryfikacji (niska pewność)"
+        : `zamyka jako <strong>${LABELS_PL[cell.rawArgmax] || cell.rawArgmax}</strong> (${Math.round(cell.rawConf * 100)}%)`;
+
+      $("cellVerdict").innerHTML = `
+        <div><strong>SCOUT:</strong> ${scoutStr}${cell.critMiss ? ' <span class="text-red-600 font-bold">[PRZEOCZENIE]</span>' : ''}</div>
+        <div><strong>Próg pewności:</strong> ${confStr}${cell.confCritMiss ? ' <span class="text-red-600 font-bold">[PRZEOCZENIE KRYTYCZNE!]</span>' : ''}</div>
+      `;
+
+      // Top 4 probabilities
+      const pairs = currentSetup.classes.map((cls, i) => ({
+        cls,
+        raw: cell.effRaw[i],
+        cal: cell.effCal[i],
+      })).sort((a, b) => b.cal - a.cal).slice(0, 4);
+
+      $("probBars").innerHTML = pairs
+        .map((p) => {
+          const isHaz = currentSetup.critical.includes(p.cls) || currentSetup.moderate.includes(p.cls);
+          const barCol = isHaz ? "#dc2626" : "#0284c7";
+          return `
+            <div class="text-xs">
+              <div class="flex justify-between">
+                <span class="truncate pr-2">${LABELS_PL[p.cls] || p.cls}</span>
+                <span class="mono text-[var(--muted-foreground)]">${(p.cal * 100).toFixed(1)}% <span class="opacity-60">(sur. ${(p.raw * 100).toFixed(0)}%)</span></span>
+              </div>
+              <div class="w-full h-1.5 rounded bg-[var(--secondary)] overflow-hidden mt-0.5">
+                <div class="h-full rounded" style="width:${Math.max(2, p.cal * 100)}%; background:${barCol}"></div>
+              </div>
+            </div>`;
+        })
+        .join("");
+    }
+
+    function exportKmlClient() {
+      const originLat = 50.0647, originLon = 19.9450;
+      const latPerM = 1 / 111320, lonPerM = 1 / (111320 * Math.cos(originLat * Math.PI / 180));
+      const pts = [{ x: 0, y: 0, idx: null }, ...lastResult.route.ordered, { x: 0, y: 0, idx: null }];
+      const coords = pts.map((p) => `${(originLon + p.x * lonPerM).toFixed(7)},${(originLat + p.y * latPerM).toFixed(7)},15.0`).join(" ");
+      const marks = lastResult.route.ordered.map((p, i) => {
+        const lat = (originLat + p.y * latPerM).toFixed(7);
+        const lon = (originLon + p.x * lonPerM).toFixed(7);
+        return `    <Placemark><name>WP ${i + 1} (pkt #${p.idx})</name><Point><coordinates>${lon},${lat},15.0</coordinates></Point></Placemark>`;
+      }).join("\n");
+      const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n  <Document>\n    <name>SCOUT Follow-up — ${currentSetup.title}</name>\n    <Placemark><name>Trasa dogrywki</name><LineString><altitudeMode>relativeToGround</altitudeMode><coordinates>${coords}</coordinates></LineString></Placemark>\n${marks}\n  </Document>\n</kml>\n`;
+      downloadBlob(kml, `scout_${currentSetup.domain}_dogrywka.kml`, "application/vnd.google-earth.kml+xml");
+    }
+
+    function downloadBlob(text, filename, mime) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    }
+
+    function populateScenarioSelect(domain) {
+      const sel = $("scenarioSelect");
+      const matching = allScenarios.filter((s) => s.domain === domain);
+      sel.innerHTML = matching.map((s) => `<option value="${s.id}">${s.label}</option>`).join("");
+      if (matching.length) {
+        currentScenario = matching[0];
+        sel.value = currentScenario.id;
+      }
+    }
+
+    function applySetup(setup, switchScenario = true) {
+      currentSetup = setup;
+      $("promptInput").value = setup.prompt;
+      $("budgetSlider").value = setup.budgetPct;
+      $("budgetVal").textContent = `${setup.budgetPct}%`;
+      $("missCostSlider").value = setup.missCost;
+      $("missCostVal").textContent = setup.missCost;
+      $("escCostSlider").value = setup.escCost;
+      $("escCostVal").textContent = setup.escCost.toFixed(1);
+      $("calToggle").checked = setup.calEnabled;
+      $("stage2Toggle").checked = setup.useStage2;
+      if (switchScenario) populateScenarioSelect(setup.domain);
+      selectedCellIdx = 0;
+      rescuedCursor = 0;
+      savedCursor = 0;
+      renderAll();
+    }
+
+    async function init() {
+      if (window.SCOUT_EMBEDDED_PACK && window.SCOUT_EMBEDDED_PACK.scenarios) {
+        allScenarios = window.SCOUT_EMBEDDED_PACK.scenarios;
+        $("modeBadge").textContent = "Tryb: Standalone (realne dane)";
+      } else {
+        try {
+          const resp = await fetch("/api/scenarios");
+          const pack = await resp.json();
+          allScenarios = pack.scenarios || [];
+          serverMode = true;
+          $("modeBadge").textContent = "Tryb: Live Python Server";
+        } catch (e) {
+          $("modeBadge").textContent = "Błąd ładowania danych";
+          return;
+        }
+      }
+
+      // Wire events
+      document.querySelectorAll(".preset-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          const p = PRESETS[b.dataset.preset];
+          applySetup({ ...p, calEnabled: true, useStage2: true }, true);
+        });
+      });
+
+      $("btnCompile").addEventListener("click", () => {
+        const compiled = compilePromptClient($("promptInput").value);
+        const domainChanged = !currentSetup || compiled.domain !== currentSetup.domain;
+        applySetup(compiled, domainChanged);
+      });
+
+      $("scenarioSelect").addEventListener("change", (e) => {
+        const found = allScenarios.find((s) => s.id === e.target.value);
+        if (found) { currentScenario = found; selectedCellIdx = 0; renderAll(); }
+      });
+
+      $("faultRateSlider").addEventListener("input", (e) => {
+        $("faultRateVal").textContent = `${e.target.value}%`;
+      });
+
+      $("btnGenerate").addEventListener("click", async () => {
+        const faultPct = parseInt($("faultRateSlider").value, 10);
+        if (serverMode) {
+          const seed = Math.floor(1000 + Math.random() * 8000);
+          const resp = await fetch("/api/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain: currentSetup.domain, seed, fault_rate: faultPct / 100 }),
+          });
+          const sc = await resp.json();
+          allScenarios.unshift(sc);
+          populateScenarioSelect(currentSetup.domain);
+          currentScenario = sc;
+          $("scenarioSelect").value = sc.id;
+        } else {
+          const sc = generateResampledScenario(currentSetup.domain, faultPct);
+          allScenarios.unshift(sc);
+          populateScenarioSelect(currentSetup.domain);
+          currentScenario = sc;
+          $("scenarioSelect").value = sc.id;
+        }
+        selectedCellIdx = 0;
+        renderAll();
+      });
+
+      $("budgetSlider").addEventListener("input", (e) => {
+        currentSetup.budgetPct = parseInt(e.target.value, 10);
+        $("budgetVal").textContent = `${currentSetup.budgetPct}%`;
+        renderAll();
+      });
+      $("missCostSlider").addEventListener("input", (e) => {
+        currentSetup.missCost = parseFloat(e.target.value);
+        $("missCostVal").textContent = currentSetup.missCost;
+        renderAll();
+      });
+      $("escCostSlider").addEventListener("input", (e) => {
+        currentSetup.escCost = parseFloat(e.target.value);
+        $("escCostVal").textContent = currentSetup.escCost.toFixed(1);
+        renderAll();
+      });
+      $("calToggle").addEventListener("change", (e) => {
+        currentSetup.calEnabled = e.target.checked;
+        renderAll();
+      });
+      $("stage2Toggle").addEventListener("change", (e) => {
+        currentSetup.useStage2 = e.target.checked;
+        renderAll();
+      });
+      $("routeToggle").addEventListener("change", renderRouteSvg);
+
+      document.querySelectorAll(".view-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          activeView = b.dataset.view;
+          renderCompiledBar();
+          renderMap();
+        });
+      });
+
+      $("btnNextRescued").addEventListener("click", () => {
+        if (!lastResult.rescued.length) return;
+        selectedCellIdx = lastResult.rescued[rescuedCursor % lastResult.rescued.length];
+        rescuedCursor++;
+        renderMap();
+        renderInspector(selectedCellIdx);
+      });
+      $("btnNextSaved").addEventListener("click", () => {
+        if (!lastResult.savedEffort.length) return;
+        selectedCellIdx = lastResult.savedEffort[savedCursor % lastResult.savedEffort.length];
+        savedCursor++;
+        renderMap();
+        renderInspector(selectedCellIdx);
+      });
+
+      $("btnExportKml").addEventListener("click", exportKmlClient);
+      $("btnExportJson").addEventListener("click", () => {
+        downloadBlob(JSON.stringify({ setup: currentSetup, kpi: lastResult.kpi, route: lastResult.route }, null, 2), `scout_${currentSetup.domain}_raport.json`, "application/json");
+      });
+
+      // Start on Bridges (most dramatic real-data proof!)
+      applySetup({ ...PRESETS.bridges, calEnabled: true, useStage2: true }, true);
+      if (lastResult.rescued.length) {
+        selectedCellIdx = lastResult.rescued[0];
+        renderMap();
+        renderInspector(selectedCellIdx);
+      }
+    }
+
+    init();
+  })();
+  </script>
+</body>
+</html>
