@@ -6,3 +6,12 @@ services:
     volumes:
       - ./runs:/app/runs
     restart: unless-stopped
+
+  scout-terrain:
+    build: .
+    command: ["python3", "apps/scout-terrain/serve.py", "--host", "0.0.0.0", "--port", "8771"]
+    ports:
+      - "8771:8771"
+    volumes:
+      - ./runs:/app/runs
+    restart: unless-stopped
