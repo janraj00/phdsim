@@ -42,7 +42,7 @@ class TestTerrainBridge(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node") and TERRAIN_MJS.exists(), "requires node + apps/scout-terrain/terrain.mjs")
     def test_real_terrain_forge_pv_farm_end_to_end(self) -> None:
         world = _export_from_terrain_forge("pv_farm", seed=7)
-        result = evaluate_terrain_world(world)
+        result = evaluate_terrain_world(world, miss_cost=15.0, calibration_enabled=True)
 
         self.assertEqual(result["format"], "scout-terrain-decisions-v1")
         self.assertEqual(result["source_preset"], "pv_farm")

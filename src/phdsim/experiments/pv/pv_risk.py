@@ -32,7 +32,12 @@ TIER_ELECTRICAL_CRIT: tuple[str, ...] = (
 ELECTRICAL_CLASSES: frozenset[str] = frozenset(TIER_ELECTRICAL_MOD) | frozenset(TIER_ELECTRICAL_CRIT)
 
 
-def pv_risk_config(escalation_cost: float = 1.5) -> RiskConfig:
+def pv_risk_config(
+    escalation_cost: float = 1.5,
+    *,
+    miss_severe_loss: float = 15.0,
+    miss_moderate_loss: float = 10.0,
+) -> RiskConfig:
     """Build an asymmetric PV O&M RiskConfig grounded in IEC TS 62446-3 fault severity.
 
     Cost units represent normalized O&M risk (1.0 ~ minor same-tier confusion):
@@ -48,13 +53,13 @@ def pv_risk_config(escalation_cost: float = 1.5) -> RiskConfig:
 
     for t_cls in TIER_ELECTRICAL_CRIT:
         for p_cls in (*TIER_NOMINAL, *TIER_ENVIRONMENTAL):
-            penalties.append((t_cls, p_cls, 15.0))
+            penalties.append((t_cls, p_cls, float(miss_severe_loss)))
         for p_cls in TIER_ELECTRICAL_MOD:
             penalties.append((t_cls, p_cls, 3.0))
 
     for t_cls in TIER_ELECTRICAL_MOD:
         for p_cls in (*TIER_NOMINAL, *TIER_ENVIRONMENTAL):
-            penalties.append((t_cls, p_cls, 10.0))
+            penalties.append((t_cls, p_cls, float(miss_moderate_loss)))
         for p_cls in TIER_ELECTRICAL_CRIT:
             penalties.append((t_cls, p_cls, 1.5))
 
@@ -72,6 +77,6 @@ def pv_risk_config(escalation_cost: float = 1.5) -> RiskConfig:
         PV_CLASSES,
         default_error_cost=1.0,
         escalation_cost=escalation_cost,
-        critical_loss_threshold=10.0,
+        critical_loss_threshold=min(10.0, float(miss_moderate_loss)),
         penalties=penalties,
     )
