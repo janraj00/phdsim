@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SCOUT · Live 3D Decision &amp; Explainability</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./live.css">
+</head>
+<body>
+<div class="app">
+  <aside class="panel" id="panel">
+    <header class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M2 19 L8 9 L12 14 L15 10 L22 19 Z"/><circle cx="17" cy="5" r="2"/>
+      </svg>
+      <div><b>SCOUT</b><span>Live 3D Decision Engine</span></div>
+    </header>
+
+    <section>
+      <h3>Mission Setup</h3>
+      <div class="presets">
+        <button data-preset="valley" class="on">Rocky Valley</button>
+        <button data-preset="pv_farm">Solar PV Farm</button>
+        <button data-preset="mountains">Alpine Ridge</button>
+      </div>
+      <div class="prompt-box">
+        <textarea id="prompt" rows="2" placeholder="Describe mission, fleet size, critical hazards..."></textarea>
+        <button id="btn-prompt" class="accent-btn">Apply Prompt</button>
+      </div>
+      <label class="row">Seed
+        <span class="seed">
+          <input id="seed" type="number" min="0" step="1" value="11">
+          <button id="reseed" title="Randomize terrain seed" aria-label="Randomize seed">↻</button>
+        </span>
+      </label>
+    </section>
+
+    <section>
+      <h3>Fleet &amp; SCOUT Policy</h3>
+      <div class="seg" id="engine-mode">
+        <button data-engine="scout" class="on">SCOUT Engine</button>
+        <button data-engine="heuristic">Heuristic</button>
+      </div>
+      <div id="fleet-sliders"></div>
+      <div id="policy-controls">
+        <label class="check-row">
+          <input id="cal-toggle" type="checkbox" checked>
+          <span>Temperature Calibration <small id="temp-tag">(T=1.25)</small></span>
+        </label>
+        <div class="slider">
+          <div class="top"><span>Critical Miss Cost</span><output id="miss-out">10</output></div>
+          <input id="miss-cost" type="range" min="4" max="25" step="1" value="10">
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h3>3D View</h3>
+      <div class="seg" id="mode">
+        <button data-mode="0" class="on">Realistic</button>
+        <button data-mode="1">Classes</button>
+        <button data-mode="2">Elevation</button>
+      </div>
+      <div class="toggles" id="toggles"></div>
+      <label class="row">Camera
+        <select id="follow"><option value="">Free Orbit</option></select>
+      </label>
+      <div class="actions">
+        <button id="btn-kml" class="accent-btn">Export KML</button>
+        <button id="btn-json">Export JSON</button>
+      </div>
+    </section>
+
+    <footer class="hint">
+      Left drag: orbit · Right / Shift: pan · Wheel: zoom · <kbd>Space</kbd> play · <kbd>R</kbd> reseed
+    </footer>
+  </aside>
+
+  <main class="stage">
+    <canvas id="gl"></canvas>
+    <canvas id="hud"></canvas>
+
+    <div class="busy" id="busy" hidden><span></span><em id="busy-text">Running SCOUT engine…</em></div>
+    <div class="error" id="error" hidden></div>
+
+    <!-- Compact Top-Left Mission Telemetry -->
+    <div class="card stats" id="stats"></div>
+
+    <!-- Right Floating SCOUT Explainability Drawer -->
+    <aside class="card explain-drawer" id="explain-drawer">
+      <div class="drawer-head">
+        <div>
+          <span class="pill live" id="engine-pill">SCOUT LIVE</span>
+          <h4>Decision &amp; Explainability</h4>
+        </div>
+        <button id="btn-collapse" class="icon-btn" title="Collapse / expand panel">− </button>
+      </div>
+
+      <div class="drawer-body" id="drawer-body">
+        <div class="score-grid" id="score-grid"></div>
+
+        <div class="subhead">
+          <span>Ranked Follow-up Hotspots</span>
+          <small>Click to focus camera</small>
+        </div>
+        <div class="hotspot-list" id="hotspot-list"></div>
+
+        <div class="subhead">
+          <span>Why SCOUT Decided This</span>
+          <small id="insp-badge"></small>
+        </div>
+        <div class="inspector" id="inspector">
+          <p class="muted">Select a hotspot to inspect exact risk attribution, counterfactuals, and fleet dispatch.</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Playback Timeline -->
+    <div class="timeline">
+      <button id="play" class="play" aria-label="Play / pause">▶</button>
+      <button id="btn-jump-decision" class="jump-btn" title="Jump to SCOUT decision moment">Decision</button>
+      <div class="track">
+        <div class="phases" id="phases"></div>
+        <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Mission time">
+      </div>
+      <span class="clock" id="clock">00:00 / 00:00</span>
+      <select id="speed" aria-label="Playback speed">
+        <option value="1">1×</option>
+        <option value="4">4×</option>
+        <option value="10" selected>10×</option>
+        <option value="25">25×</option>
+        <option value="60">60×</option>
+      </select>
+    </div>
+  </main>
+</div>
+<script type="module" src="./live.mjs"></script>
+</body>
+</html>

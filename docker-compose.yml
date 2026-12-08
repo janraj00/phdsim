@@ -1,6 +1,7 @@
 services:
-  scout-demo:
+  scout-live:
     build: .
+    command: ["python3", "apps/scout-live/serve.py", "--host", "0.0.0.0", "--port", "8770"]
     ports:
       - "8770:8770"
     volumes:

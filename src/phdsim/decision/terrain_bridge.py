@@ -244,6 +244,9 @@ def evaluate_terrain_world(
     world: dict[str, Any],
     *,
     max_hotspots: int | None = None,
+    calibration_enabled: bool = True,
+    miss_cost: float | None = None,
+    escalation_cost: float | None = None,
 ) -> dict[str, Any]:
     """Run real SCOUT decision, explainability, and multi-drone dispatch on a ``scout-terrain-v1`` world."""
     if world.get("format") != "scout-terrain-v1":
@@ -258,10 +261,23 @@ def evaluate_terrain_world(
 
     if preset == "pv_farm":
         cands, risk_cfg, t1, t2 = _sample_pv_candidates(world)
+        if miss_cost is not None or escalation_cost is not None:
+            mc = 15.0 if miss_cost is None else float(miss_cost)
+            ec = 1.5 if escalation_cost is None else float(escalation_cost)
+            risk_cfg = pv_risk_config(
+                escalation_cost=ec,
+                miss_severe_loss=mc,
+                miss_moderate_loss=max(3.0, round(0.65 * mc, 2)),
+            )
         req_cap = "thermal_ir"
         fleet = make_homogeneous_fleet(n_uavs, capability="thermal_ir", name=f"PV Fleet ({n_uavs}x UAV)")
     else:
         cands, risk_cfg, t1, t2 = _sample_terrain_candidates(world)
+        if miss_cost is not None or escalation_cost is not None:
+            risk_cfg = _terrain_risk_config(
+                escalation_cost=0.85 if escalation_cost is None else float(escalation_cost),
+                rock_miss_loss=10.0 if miss_cost is None else float(miss_cost),
+            )
         req_cap = "lidar"
         n_detail = max(1, n_uavs // 2)
         n_scouts = max(0, n_uavs - n_detail)
@@ -272,10 +288,13 @@ def evaluate_terrain_world(
             name=f"Terrain Fleet ({n_uavs}x UAV)",
         )
 
+    eff_t1 = t1 if calibration_enabled else 1.0
+    eff_t2 = t2 if calibration_enabled else 1.0
+
     # Score every candidate by real calibrated Stage-1 Bayes risk
     scored: list[tuple[float, dict[str, Any]]] = []
     for c in cands:
-        cal_p = scale_probabilities(c["probs"], t1)
+        cal_p = scale_probabilities(c["probs"], eff_t1)
         top_i = max(range(len(cal_p)), key=cal_p.__getitem__)
         dec = bayes_decision(Prediction(risk_cfg.classes[top_i], cal_p, ()), risk_cfg)
         c["stage1_risk"] = dec.best_auto_risk
@@ -323,8 +342,8 @@ def evaluate_terrain_world(
     explanations, audit = explain_mission(
         mission_pts,
         risk_cfg,
-        temperature=t1,
-        stage2_temperature=t2,
+        temperature=eff_t1,
+        stage2_temperature=eff_t2,
         fleet_plan=fleet_plan,
     )
     expl_by_id = {e.point_id: e for e in explanations}
@@ -353,12 +372,14 @@ def evaluate_terrain_world(
             "explanation": expl.to_dict(),
         })
 
-    comparison = _matched_baseline_comparison(cands, selected_ids, risk_cfg, t1, t2)
+    comparison = _matched_baseline_comparison(cands, selected_ids, risk_cfg, eff_t1, eff_t2)
 
     return {
         "format": "scout-terrain-decisions-v1",
         "source_preset": preset,
         "source_seed": world.get("seed"),
+        "calibration_enabled": calibration_enabled,
+        "temperatures": {"stage1": eff_t1, "stage2": eff_t2},
         "hotspots": hotspots_out,
         "fleet_plan": fleet_plan.to_dict(),
         "audit": audit.to_dict(),

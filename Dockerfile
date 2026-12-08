@@ -11,6 +11,6 @@ COPY src/ ./src/
 COPY apps/ ./apps/
 COPY tests/ ./tests/
 
-EXPOSE 8770 8771
+EXPOSE 8770 8771 8772
 
-CMD ["python3", "apps/scout-demo/serve.py", "--host", "0.0.0.0", "--port", "8770"]
+CMD ["python3", "apps/scout-live/serve.py", "--host", "0.0.0.0", "--port", "8770"]
