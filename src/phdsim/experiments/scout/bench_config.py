@@ -25,6 +25,11 @@ class TerrainSpec:
     patches_per_class: int = 3
     shares_pct: dict[str, float] | None = None
     shade_box: tuple[int, int, int, int] | None = (2, 2, 5, 4)
+    test_illumination: float = 1.0
+
+    def __post_init__(self):
+        if isinstance(self.test_illumination, bool) or not isfinite(self.test_illumination) or self.test_illumination <= 0.0:
+            raise ValueError("terrain.test_illumination must be positive and finite")
 
     def to_terrain_config(self, profiles_dir: Path = DEFAULT_PROFILES_DIR) -> TerrainConfig:
         if self.profile == "default":
@@ -120,6 +125,12 @@ class ClassifierSpec:
 
 
 @dataclass(frozen=True)
+class ComponentSpec:
+    type: str
+    params: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class FleetSpec:
     drone_fov_deg: float = 60.0
     initial_altitude_m: float = 3.0
@@ -150,6 +161,14 @@ class VariantSpec:
     policy: str
     policy_params: dict[str, Any] = field(default_factory=dict)
     classifier: ClassifierSpec | None = None
+    sampler: ComponentSpec | None = None
+    estimator: ComponentSpec | None = None
+    planner: ComponentSpec | None = None
+    comm: ComponentSpec | None = None
+    uav_sampler: ComponentSpec | None = None
+    uav_estimator: ComponentSpec | None = None
+    uav_planner: ComponentSpec | None = None
+    propagation: ComponentSpec | None = None
 
     def __post_init__(self):
         if not _SLUG_RE.fullmatch(self.name):
@@ -168,6 +187,14 @@ class BenchConfig:
     fleet: FleetSpec
     variants: tuple[VariantSpec, ...]
     save_replays_for_seeds: tuple[int, ...]
+    sampler: ComponentSpec | None = None
+    estimator: ComponentSpec | None = None
+    planner: ComponentSpec | None = None
+    comm: ComponentSpec | None = None
+    uav_sampler: ComponentSpec | None = None
+    uav_estimator: ComponentSpec | None = None
+    uav_planner: ComponentSpec | None = None
+    propagation: ComponentSpec | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -195,6 +222,20 @@ def _parse_classifier(raw: dict | None, default: ClassifierSpec | None = None) -
     return ClassifierSpec(type=raw["type"], params=dict(params))
 
 
+def _parse_component(raw: Any, field_name: str) -> ComponentSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("type"), str) or not raw["type"].strip():
+        raise ValueError(f"{field_name} must be an object with a non-empty string 'type'")
+    params = raw.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError(f"{field_name}.params must be an object")
+    unknown = set(raw) - {"type", "params"}
+    if unknown:
+        raise ValueError(f"{field_name} has unexpected keys: {sorted(unknown)}")
+    return ComponentSpec(type=raw["type"], params=dict(params))
+
+
 def parse_bench_config(raw: dict) -> BenchConfig:
     if not isinstance(raw, dict):
         raise ValueError("benchmark config must be a JSON object")
@@ -218,6 +259,7 @@ def parse_bench_config(raw: dict) -> BenchConfig:
         patches_per_class=t_raw.get("patches_per_class", 3),
         shares_pct=t_raw.get("shares_pct"),
         shade_box=shade_box,
+        test_illumination=t_raw.get("test_illumination", 1.0),
     )
 
     s_raw = raw.get("seeds", {})
@@ -230,6 +272,14 @@ def parse_bench_config(raw: dict) -> BenchConfig:
     )
 
     classifier = _parse_classifier(raw.get("classifier"))
+    default_sampler = _parse_component(raw.get("sampler"), "sampler")
+    default_estimator = _parse_component(raw.get("estimator"), "estimator")
+    default_planner = _parse_component(raw.get("planner"), "planner")
+    default_comm = _parse_component(raw.get("comm"), "comm")
+    default_uav_sampler = _parse_component(raw.get("uav_sampler"), "uav_sampler")
+    default_uav_estimator = _parse_component(raw.get("uav_estimator"), "uav_estimator")
+    default_uav_planner = _parse_component(raw.get("uav_planner"), "uav_planner")
+    default_propagation = _parse_component(raw.get("propagation"), "propagation")
 
     f_raw = raw.get("fleet", {})
     if not isinstance(f_raw, dict):
@@ -267,6 +317,14 @@ def parse_bench_config(raw: dict) -> BenchConfig:
                 policy=item.get("policy", ""),
                 policy_params=dict(params),
                 classifier=v_clf,
+                sampler=_parse_component(item.get("sampler"), f"variant {v_name!r}.sampler"),
+                estimator=_parse_component(item.get("estimator"), f"variant {v_name!r}.estimator"),
+                planner=_parse_component(item.get("planner"), f"variant {v_name!r}.planner"),
+                comm=_parse_component(item.get("comm"), f"variant {v_name!r}.comm"),
+                uav_sampler=_parse_component(item.get("uav_sampler"), f"variant {v_name!r}.uav_sampler"),
+                uav_estimator=_parse_component(item.get("uav_estimator"), f"variant {v_name!r}.uav_estimator"),
+                uav_planner=_parse_component(item.get("uav_planner"), f"variant {v_name!r}.uav_planner"),
+                propagation=_parse_component(item.get("propagation"), f"variant {v_name!r}.propagation"),
             )
         )
 
@@ -289,6 +347,14 @@ def parse_bench_config(raw: dict) -> BenchConfig:
         fleet=fleet,
         variants=tuple(variants),
         save_replays_for_seeds=save_replays,
+        sampler=default_sampler,
+        estimator=default_estimator,
+        planner=default_planner,
+        comm=default_comm,
+        uav_sampler=default_uav_sampler,
+        uav_estimator=default_uav_estimator,
+        uav_planner=default_uav_planner,
+        propagation=default_propagation,
     )
 
 

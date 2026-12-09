@@ -24,10 +24,18 @@ PYTHONPATH=src python3 -m phdsim.cli scout-bench \
   --output runs/scout-demo-showcase
 ```
 
-List registered classifiers, acquisition policies and terrain profiles:
+List registered classifiers, policies, samplers, estimators, planners, comms, propagations and terrain profiles:
 
 ```bash
 PYTHONPATH=src python3 -m phdsim.cli scout-bench --list-plugins
+```
+
+Run the decentralized 5-step agent-loop benchmark (`sampler -> estimator -> planner` + `comm` + `propagation` to passive `base`):
+
+```bash
+PYTHONPATH=src python3 -m phdsim.cli scout-bench \
+  --config configs/scout/bench_decentralized.json \
+  --output runs/scout-decentralized-30seeds
 ```
 
 ## Architecture
@@ -35,13 +43,18 @@ PYTHONPATH=src python3 -m phdsim.cli scout-bench --list-plugins
 | Module | Responsibility |
 |---|---|
 | `src/phdsim/environments/semantic_terrain.py` | Seeded synthetic terrain generator and class profiles (`configs/scout/profiles/`). |
-| `src/phdsim/sensors/semantic_terrain.py` | Aerial RGB and ground LiDAR observation models. |
+| `src/phdsim/sensors/semantic_terrain.py` | Aerial RGB (with altitude-dependent resolution) and ground LiDAR observation models. |
 | `src/phdsim/belief/semantic_terrain.py` | `SemanticEstimator` black-box protocol, multimodal cell belief and factorized baseline. |
 | `src/phdsim/belief/semantic_gmm.py` | Plug-in `JointGMMClassifier` (diagonal EM GMM with exact RGB/LiDAR/fused marginalization). |
 | `src/phdsim/planning/` | Fixed aerial sweep (`coverage_sweep.py`) and X500 trajectory timing (`x500_trajectory.py`). |
-| `src/phdsim/decision/acquisition/` | Footprint helpers (`semantic.py`), entropy rover dispatch (`semantic_rover.py`), and model-agnostic cross-modal VoI dispatch (`semantic_voi.py`). |
+| `src/phdsim/decision/sampler/` | Bounded candidate site samplers (`regular_grid`, `local_plus_random`, `coarse_to_fine`). |
+| `src/phdsim/decision/estimator/` | Candidate value estimators (`entropy`, `voi_table`, `online_voi`, `aerial_uncertainty`) operating only on proposed sites. |
+| `src/phdsim/decision/planner/` | Acquisition planners (`greedy`, `receding_horizon_beam`) for 2D UGV and 3D UAV. |
+| `src/phdsim/decision/comm/` | Outgoing message policies (`broadcast_all`, `selective`) with `fusion_mode` switch (`features_at_base`, `predictions_at_base`, `edge_fusion`). |
+| `src/phdsim/decision/propagation/` | Cross-modal propagation plug-ins (`none`, `naive`, `gated` 3-gate anchor-BFS). |
+| `src/phdsim/decision/acquisition/` | Legacy shared-map dispatchers (`semantic.py`, `semantic_rover.py`, `semantic_voi.py`). |
 | `src/phdsim/evaluation/semantic_terrain.py` | Offline ground-truth evaluation metrics. |
-| `src/phdsim/experiments/scout/` | Mission simulator (`semantic_mission.py`), config/runner (`bench_config.py`, `bench_runner.py`), provenance (`provenance.py`). |
+| `src/phdsim/experiments/scout/` | Mission simulators (`semantic_mission.py`, `decentralized_mission.py`), config/runner (`bench_config.py`, `bench_runner.py`), provenance (`provenance.py`). |
 | `apps/scout-studio/` | Offline 2D/3D WebGL2 replay visualizer for `scout-replay-v1` JSON files. |
 
 ## Tests

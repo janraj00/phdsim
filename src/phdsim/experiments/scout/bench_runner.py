@@ -32,9 +32,15 @@ from phdsim.decision.acquisition.semantic_voi import (
     CrossModalGainEstimator,
     SelectiveRoverVoIPlanner,
 )
+from phdsim.decision.comm import COMM_TYPES, FUSION_MODES, build_comm, validate_comm_params
+from phdsim.decision.estimator import ESTIMATOR_TYPES, build_estimator, validate_estimator_params
+from phdsim.decision.planner import PLANNER_TYPES, build_planner, validate_planner_params
+from phdsim.decision.propagation import PROPAGATION_TYPES, build_propagator, validate_propagation_params
+from phdsim.decision.sampler import SAMPLER_TYPES, build_sampler, validate_sampler_params
 from phdsim.environments.semantic_terrain import SemanticTerrain, TerrainConfig, generate_terrain
 from phdsim.evaluation.semantic_terrain import semantic_metrics
-from phdsim.experiments.scout.bench_config import BenchConfig, ClassifierSpec, FleetSpec, VariantSpec
+from phdsim.experiments.scout.bench_config import BenchConfig, ClassifierSpec, ComponentSpec, FleetSpec, VariantSpec
+from phdsim.experiments.scout.decentralized_mission import run_decentralized_mission
 from phdsim.experiments.scout.provenance import source_identity
 from phdsim.experiments.scout.semantic_mission import (
     AERIAL_SENSORS,
@@ -422,6 +428,112 @@ def _policy_selective_rovers_voi(grid, plot, model, fleet, params, capture_task)
     return agents, frames, captures, predictions, summary
 
 
+DEFAULT_SAMPLER_SPEC = ComponentSpec("regular_grid")
+DEFAULT_ESTIMATOR_SPEC = ComponentSpec("entropy")
+DEFAULT_PLANNER_SPEC = ComponentSpec("greedy")
+DEFAULT_COMM_SPEC = ComponentSpec("broadcast_all")
+DEFAULT_UAV_PLANNER_SPEC = ComponentSpec("fixed_sweep")
+DEFAULT_UAV_SAMPLER_SPEC = ComponentSpec("regular_grid", {"altitudes_m": [6.0, 2.0]})
+DEFAULT_UAV_ESTIMATOR_SPEC = ComponentSpec("aerial_uncertainty", {"min_fused_entropy": 0.45})
+DEFAULT_PROPAGATION_SPEC = ComponentSpec("none")
+
+
+def _resolve_decentralized_components(
+    variant: VariantSpec,
+    config: BenchConfig | None = None,
+) -> dict[str, ComponentSpec]:
+    sampler = variant.sampler or (config.sampler if config is not None else None) or DEFAULT_SAMPLER_SPEC
+    estimator = variant.estimator or (config.estimator if config is not None else None) or DEFAULT_ESTIMATOR_SPEC
+    planner = variant.planner or (config.planner if config is not None else None) or DEFAULT_PLANNER_SPEC
+    comm = variant.comm or (config.comm if config is not None else None) or DEFAULT_COMM_SPEC
+    uav_planner = (
+        variant.uav_planner or (config.uav_planner if config is not None else None) or DEFAULT_UAV_PLANNER_SPEC
+    )
+    uav_sampler = (
+        variant.uav_sampler or (config.uav_sampler if config is not None else None) or DEFAULT_UAV_SAMPLER_SPEC
+    )
+    uav_estimator = (
+        variant.uav_estimator or (config.uav_estimator if config is not None else None) or DEFAULT_UAV_ESTIMATOR_SPEC
+    )
+    propagation = (
+        variant.propagation or (config.propagation if config is not None else None) or DEFAULT_PROPAGATION_SPEC
+    )
+    return {
+        "sampler": sampler,
+        "estimator": estimator,
+        "planner": planner,
+        "comm": comm,
+        "uav_sampler": uav_sampler,
+        "uav_estimator": uav_estimator,
+        "uav_planner": uav_planner,
+        "propagation": propagation,
+    }
+
+
+def _policy_decentralized(grid, plot, model, fleet, params, capture_task):
+    sampler_spec = params.get("_sampler_spec", DEFAULT_SAMPLER_SPEC)
+    estimator_spec = params.get("_estimator_spec", DEFAULT_ESTIMATOR_SPEC)
+    planner_spec = params.get("_planner_spec", DEFAULT_PLANNER_SPEC)
+    comm_spec = params.get("_comm_spec", DEFAULT_COMM_SPEC)
+    uav_planner_spec = params.get("_uav_planner_spec", DEFAULT_UAV_PLANNER_SPEC)
+    uav_sampler_spec = params.get("_uav_sampler_spec", DEFAULT_UAV_SAMPLER_SPEC)
+    uav_estimator_spec = params.get("_uav_estimator_spec", DEFAULT_UAV_ESTIMATOR_SPEC)
+    propagation_spec = params.get("_propagation_spec", DEFAULT_PROPAGATION_SPEC)
+
+    sampler = build_sampler(sampler_spec.type, sampler_spec.params, footprint_wh=fleet.rover_footprint)
+    estimator = build_estimator(
+        estimator_spec.type,
+        estimator_spec.params,
+        gain_estimator=params.get("_gain_estimator"),
+    )
+    planner = build_planner(planner_spec.type, planner_spec.params)
+    comm = build_comm(comm_spec.type, comm_spec.params)
+    propagator = build_propagator(propagation_spec.type, propagation_spec.params)
+
+    uav_sampler = None
+    uav_estimator = None
+    uav_planner = None
+    uav_min_alt = 2.0
+    if uav_planner_spec.type != "fixed_sweep":
+        uav_sampler = build_sampler(uav_sampler_spec.type, uav_sampler_spec.params, footprint_wh=fleet.rover_footprint)
+        uav_alts = getattr(uav_sampler, "altitudes_m", None)
+        if uav_alts:
+            uav_min_alt = min(uav_alts)
+        uav_est_params = dict(uav_estimator_spec.params)
+        if uav_estimator_spec.type == "aerial_uncertainty" and "min_altitude_m" not in uav_est_params:
+            uav_est_params["min_altitude_m"] = uav_min_alt
+        uav_estimator = build_estimator(
+            uav_estimator_spec.type,
+            uav_est_params,
+            gain_estimator=params.get("_uav_gain_estimator"),
+        )
+        uav_planner = build_planner(uav_planner_spec.type, uav_planner_spec.params)
+
+    deadline = params.get("deadline_tick")
+    if deadline is not None:
+        deadline = int(deadline)
+
+    agents, frames, base_predictions, summary = run_decentralized_mission(
+        grid,
+        plot,
+        model,
+        fleet,
+        sampler=sampler,
+        estimator=estimator,
+        planner=planner,
+        comm=comm,
+        capture_task=capture_task,
+        deadline_tick=deadline,
+        uav_sampler=uav_sampler,
+        uav_estimator=uav_estimator,
+        uav_planner=uav_planner,
+        uav_min_altitude_m=uav_min_alt,
+        propagator=propagator,
+        record_replay=bool(params.get("_record_replay", True)),
+    )
+    return agents, frames, [], base_predictions, summary
+
+
 POLICY_REGISTRY: dict[str, PolicyHandler] = {
     "rgb_only": _policy_rgb_only,
     "selective_rovers_entropy": _policy_selective_rovers_entropy,
@@ -429,6 +541,7 @@ POLICY_REGISTRY: dict[str, PolicyHandler] = {
     "full_ground_sweep": _policy_full_ground_sweep,
     "fixed_sweep": _policy_fixed_sweep,
     "adaptive_aerial": _policy_adaptive_aerial,
+    "decentralized": _policy_decentralized,
 }
 
 
@@ -451,7 +564,14 @@ def run_variant_seed(
     def capture_task(task: Task) -> tuple[Capture, ...]:
         return tuple(as_capture(obs) for obs in observe(terrain.fields, task, seed, conditions))
 
-    params = {**variant.policy_params, **(policy_context or {})}
+    extra_context = dict(policy_context or {})
+    if variant.policy == "decentralized":
+        resolved = _resolve_decentralized_components(variant)
+        for key, spec in resolved.items():
+            extra_context.setdefault(f"_{key}_spec", spec)
+        extra_context["_record_replay"] = record_replay
+
+    params = {**variant.policy_params, **extra_context}
     agents, frames, _, predictions, summary = POLICY_REGISTRY[variant.policy](
         grid, plot, model, fleet, params, capture_task,
     )
@@ -471,8 +591,18 @@ def run_variant_seed(
         "coverage": whole_metrics["fused"]["coverage"],
         "rgb_accuracy_whole_area": whole_metrics["rgb"]["accuracy_whole_area"],
         "rover_visits": summary.get("rover_visits", 0),
+        "drone_visits": summary.get("drone_visits", 0),
         "drone_energy": drone_energy,
         "rover_energy": rover_energy,
+        "sent_messages": summary.get("sent_messages", 0),
+        "sent_cells": summary.get("sent_cells", 0),
+        "sent_base_cells": summary.get("sent_base_cells", 0),
+        "sent_peer_cells": summary.get("sent_peer_cells", 0),
+        "sent_anchors": summary.get("sent_anchors", 0),
+        "propagated_cells": summary.get("propagated_cells", 0),
+        "blocked_consistency": summary.get("blocked_consistency", 0),
+        "estimator_calls": summary.get("estimator_calls", 0),
+        "plan_ms": round(float(summary.get("plan_ms", 0.0)), 4),
         "metrics": whole_metrics,
     }
 
@@ -495,10 +625,18 @@ def run_variant_seed(
     return replay, run_summary
 
 
+def _needs_offline_voi(spec: ComponentSpec) -> bool:
+    return spec.type == "voi_table" or (spec.type == "online_voi" and bool(spec.params.get("use_offline_prior", False)))
+
+
 def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
     """Run all configured variants on paired test seeds and write reports + replays."""
     terrain_cfg = config.terrain.to_terrain_config()
-    conditions = CaptureConditions(occluded_cells=config.terrain.occluded_cells())
+    cal_conditions = CaptureConditions(occluded_cells=config.terrain.occluded_cells())
+    test_conditions = CaptureConditions(
+        illumination=config.terrain.test_illumination,
+        occluded_cells=config.terrain.occluded_cells(),
+    )
 
     for variant in config.variants:
         if variant.policy not in POLICY_REGISTRY:
@@ -508,6 +646,31 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             raise ValueError(f"unknown classifier {clf_spec.type!r}; available: {sorted(CLASSIFIER_REGISTRY)}")
         if variant.policy == "selective_rovers_voi" and not config.seeds.cal:
             raise ValueError("selective_rovers_voi requires nonempty seeds.cal (disjoint from fit and test)")
+        if variant.policy == "decentralized":
+            unknown_pp = set(variant.policy_params) - {"deadline_tick"}
+            if unknown_pp:
+                raise ValueError(f"variant {variant.name!r}: unknown decentralized policy_params: {sorted(unknown_pp)}")
+            comp = _resolve_decentralized_components(variant, config)
+            validate_sampler_params(
+                comp["sampler"].type, comp["sampler"].params, footprint_wh=config.fleet.rover_footprint,
+            )
+            validate_estimator_params(comp["estimator"].type, comp["estimator"].params)
+            validate_planner_params(comp["planner"].type, comp["planner"].params)
+            validate_comm_params(comp["comm"].type, comp["comm"].params)
+            validate_propagation_params(comp["propagation"].type, comp["propagation"].params)
+            if _needs_offline_voi(comp["estimator"]) and not config.seeds.cal:
+                raise ValueError(f"decentralized {comp['estimator'].type} estimator requires nonempty seeds.cal (disjoint from fit and test)")
+            uav_planner_spec = comp["uav_planner"]
+            if uav_planner_spec.type != "fixed_sweep":
+                validate_planner_params(uav_planner_spec.type, uav_planner_spec.params)
+                validate_sampler_params(
+                    comp["uav_sampler"].type, comp["uav_sampler"].params, footprint_wh=config.fleet.rover_footprint,
+                )
+                validate_estimator_params(comp["uav_estimator"].type, comp["uav_estimator"].params)
+                if _needs_offline_voi(comp["uav_estimator"]) and not config.seeds.cal:
+                    raise ValueError(f"decentralized uav {comp['uav_estimator'].type} estimator requires nonempty seeds.cal")
+            elif uav_planner_spec.params:
+                raise ValueError(f"fixed_sweep uav_planner does not accept parameters: {sorted(uav_planner_spec.params)}")
 
     examples = collect_training_examples(terrain_cfg, config.seeds.fit)
     model_cache: dict[tuple[str, str], SemanticEstimator] = {}
@@ -521,11 +684,11 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
 
     def get_voi(spec: ClassifierSpec, model: SemanticEstimator, params: dict[str, Any]) -> CrossModalGainEstimator:
         bins = int(params.get("prob_bins", DEFAULT_PROB_BINS))
-        prior = float(params.get("prior_strength", DEFAULT_PRIOR_STRENGTH))
+        prior = float(params.get("offline_prior_strength", params.get("prior_strength", DEFAULT_PRIOR_STRENGTH)))
         key = (spec.type, json.dumps(spec.params, sort_keys=True), bins, prior)
         if key not in voi_cache:
             voi_cache[key] = fit_cross_modal_gain_estimator(
-                terrain_cfg, config.seeds.cal, model, config.fleet, conditions, bins=bins, prior_strength=prior,
+                terrain_cfg, config.seeds.cal, model, config.fleet, cal_conditions, bins=bins, prior_strength=prior,
             )
         return voi_cache[key]
 
@@ -540,8 +703,27 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
         clf_spec = variant.classifier or config.classifier
         model = get_model(clf_spec)
         policy_context: dict[str, Any] = {}
+        resolved_components: dict[str, str] = {}
         if variant.policy == "selective_rovers_voi":
             policy_context["_gain_estimator"] = get_voi(clf_spec, model, variant.policy_params)
+        elif variant.policy == "decentralized":
+            comp = _resolve_decentralized_components(variant, config)
+            for key, spec in comp.items():
+                policy_context[f"_{key}_spec"] = spec
+            resolved_components = {
+                "sampler": comp["sampler"].type,
+                "estimator": comp["estimator"].type,
+                "planner": comp["planner"].type,
+                "comm": comp["comm"].type,
+                "fusion_mode": comp["comm"].params.get("fusion_mode", "features_at_base"),
+                "uav_planner": comp["uav_planner"].type,
+                "propagation": comp["propagation"].type,
+            }
+            if _needs_offline_voi(comp["estimator"]):
+                policy_context["_gain_estimator"] = get_voi(clf_spec, model, comp["estimator"].params)
+            if comp["uav_planner"].type != "fixed_sweep" and _needs_offline_voi(comp["uav_estimator"]):
+                policy_context["_uav_gain_estimator"] = get_voi(clf_spec, model, comp["uav_estimator"].params)
+
         per_seed: list[dict] = []
         variant_dir = output_dir / variant.name
         replay_index = 0
@@ -554,7 +736,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 model,
                 variant,
                 config.fleet,
-                conditions,
+                test_conditions,
                 record_replay=want_replay,
                 policy_context=policy_context,
             )
@@ -577,13 +759,24 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             "label": variant.label,
             "policy": variant.policy,
             "classifier": clf_spec.type,
+            **resolved_components,
             "mean_accuracy": round(fmean(r["accuracy_whole_area"] for r in per_seed), 6),
             "mean_rgb_accuracy": round(fmean(r["rgb_accuracy_whole_area"] for r in per_seed), 6),
             "mean_coverage": round(fmean(r["coverage"] for r in per_seed), 6),
             "mean_rover_visits": round(fmean(r["rover_visits"] for r in per_seed), 3),
+            "mean_drone_visits": round(fmean(r["drone_visits"] for r in per_seed), 3),
             "mean_drone_energy": round(fmean(r["drone_energy"] for r in per_seed), 3),
             "mean_rover_energy": round(fmean(r["rover_energy"] for r in per_seed), 3),
             "mean_elapsed_ticks": round(fmean(r["elapsed_ticks"] for r in per_seed), 3),
+            "mean_sent_messages": round(fmean(r["sent_messages"] for r in per_seed), 3),
+            "mean_sent_cells": round(fmean(r["sent_cells"] for r in per_seed), 3),
+            "mean_sent_base_cells": round(fmean(r["sent_base_cells"] for r in per_seed), 3),
+            "mean_sent_peer_cells": round(fmean(r["sent_peer_cells"] for r in per_seed), 3),
+            "mean_sent_anchors": round(fmean(r["sent_anchors"] for r in per_seed), 3),
+            "mean_propagated_cells": round(fmean(r["propagated_cells"] for r in per_seed), 3),
+            "mean_blocked_consistency": round(fmean(r["blocked_consistency"] for r in per_seed), 3),
+            "mean_estimator_calls": round(fmean(r["estimator_calls"] for r in per_seed), 3),
+            "mean_plan_ms": round(fmean(r["plan_ms"] for r in per_seed), 3),
             "runs": per_seed,
         })
 
@@ -618,39 +811,118 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
 
     csv_fields = [
         "name", "label", "policy", "classifier",
+        "uav_planner", "sampler", "estimator", "planner", "comm", "fusion_mode", "propagation",
         "mean_accuracy", "delta_vs_rgb_pp", "mean_coverage",
-        "mean_rover_visits", "mean_rover_energy", "mean_drone_energy", "mean_elapsed_ticks",
+        "mean_drone_visits", "mean_rover_visits", "mean_rover_energy", "mean_drone_energy",
+        "mean_elapsed_ticks", "mean_sent_messages", "mean_sent_cells",
+        "mean_sent_anchors", "mean_propagated_cells", "mean_blocked_consistency",
+        "mean_estimator_calls", "mean_plan_ms",
     ]
     with (output_dir / "summary.csv").open("w", newline="", encoding="utf-8") as fp:
         writer = csv.DictWriter(fp, fieldnames=csv_fields)
         writer.writeheader()
         for v in variant_reports:
-            writer.writerow({k: v[k] for k in csv_fields})
+            writer.writerow({k: v.get(k, "") for k in csv_fields})
     return comparison
 
 
 def format_comparison_table(comparison: dict) -> str:
-    headers = ("Variant", "Acc %", "Δ RGB", "Cov %", "Visits", "Rov E", "Ticks")
-    rows = [
-        (
-            v["name"],
-            f"{v['mean_accuracy'] * 100:5.2f}",
-            f"{v['delta_vs_rgb_pp']:+5.2f}",
-            f"{v['mean_coverage'] * 100:5.1f}",
-            f"{v['mean_rover_visits']:5.2f}",
-            f"{v['mean_rover_energy']:5.2f}",
-            f"{v['mean_elapsed_ticks']:5.1f}",
-        )
+    show_dec = any(
+        v.get("policy") == "decentralized"
+        or v.get("mean_sent_cells", 0) > 0
+        or v.get("mean_estimator_calls", 0) > 0
         for v in comparison["variants"]
-    ]
+    )
+    show_uav = any(
+        v.get("uav_planner") not in (None, "", "fixed_sweep")
+        for v in comparison["variants"]
+    )
+    show_fusion = any(
+        v.get("fusion_mode") not in (None, "", "features_at_base")
+        for v in comparison["variants"]
+    )
+    show_prop = any(
+        v.get("propagation") not in (None, "", "none")
+        for v in comparison["variants"]
+    )
+    if show_dec:
+        lead = ["Variant"]
+        if show_uav:
+            lead.append("UAV")
+        lead.extend(["Sampler", "Estimator", "Planner", "Comm"])
+        if show_fusion:
+            lead.append("Fusion")
+        if show_prop:
+            lead.append("Prop")
+        left_cols = set(range(len(lead)))
+        metrics_hdr = ["Acc %", "Δ RGB"]
+        if show_uav:
+            metrics_hdr.append("UAV E")
+        metrics_hdr.extend(["Visits", "Rov E", "Ticks", "Cells"])
+        if show_prop:
+            metrics_hdr.extend(["PropC", "BlkC"])
+        metrics_hdr.extend(["Eval", "ms"])
+        headers = tuple(lead + metrics_hdr)
+    else:
+        headers = ("Variant", "Acc %", "Δ RGB", "Cov %", "Visits", "Rov E", "Ticks")
+        left_cols = {0}
+
+    rows = []
+    for v in comparison["variants"]:
+        if show_dec:
+            row = [v["name"]]
+            if show_uav:
+                row.append(v.get("uav_planner", "-"))
+            row.extend([
+                v.get("sampler", "-"),
+                v.get("estimator", "-"),
+                v.get("planner", "-"),
+                v.get("comm", "-"),
+            ])
+            if show_fusion:
+                row.append(v.get("fusion_mode", "-"))
+            if show_prop:
+                row.append(v.get("propagation", "-"))
+            row.extend([
+                f"{v['mean_accuracy'] * 100:5.2f}",
+                f"{v['delta_vs_rgb_pp']:+5.2f}",
+            ])
+            if show_uav:
+                row.append(f"{v['mean_drone_energy']:5.2f}")
+            row.extend([
+                f"{v['mean_rover_visits']:5.2f}",
+                f"{v['mean_rover_energy']:5.2f}",
+                f"{v['mean_elapsed_ticks']:5.1f}",
+                f"{v.get('mean_sent_cells', 0.0):6.1f}",
+            ])
+            if show_prop:
+                row.extend([
+                    f"{v.get('mean_propagated_cells', 0.0):5.1f}",
+                    f"{v.get('mean_blocked_consistency', 0.0):4.1f}",
+                ])
+            row.extend([
+                f"{v.get('mean_estimator_calls', 0.0):5.1f}",
+                f"{v.get('mean_plan_ms', 0.0):5.2f}",
+            ])
+            rows.append(tuple(row))
+        else:
+            rows.append((
+                v["name"],
+                f"{v['mean_accuracy'] * 100:5.2f}",
+                f"{v['delta_vs_rgb_pp']:+5.2f}",
+                f"{v['mean_coverage'] * 100:5.1f}",
+                f"{v['mean_rover_visits']:5.2f}",
+                f"{v['mean_rover_energy']:5.2f}",
+                f"{v['mean_elapsed_ticks']:5.1f}",
+            ))
     widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
     sep = "  "
     lines = [
-        sep.join(h.ljust(widths[i]) if i == 0 else h.rjust(widths[i]) for i, h in enumerate(headers)),
+        sep.join(h.ljust(widths[i]) if i in left_cols else h.rjust(widths[i]) for i, h in enumerate(headers)),
         sep.join("-" * w for w in widths),
     ]
     for r in rows:
-        lines.append(sep.join(r[i].ljust(widths[i]) if i == 0 else r[i].rjust(widths[i]) for i, _ in enumerate(headers)))
+        lines.append(sep.join(r[i].ljust(widths[i]) if i in left_cols else r[i].rjust(widths[i]) for i, _ in enumerate(headers)))
     return "\n".join(lines)
 
 
@@ -658,4 +930,11 @@ def plugin_catalog() -> dict[str, list[str]]:
     return {
         "classifiers": sorted(CLASSIFIER_REGISTRY),
         "policies": sorted(POLICY_REGISTRY),
+        "samplers": sorted(SAMPLER_TYPES),
+        "estimators": sorted(ESTIMATOR_TYPES),
+        "planners": sorted(PLANNER_TYPES),
+        "uav_planners": sorted(("fixed_sweep", *PLANNER_TYPES)),
+        "comms": sorted(COMM_TYPES),
+        "fusion_modes": list(FUSION_MODES),
+        "propagations": sorted(PROPAGATION_TYPES),
     }

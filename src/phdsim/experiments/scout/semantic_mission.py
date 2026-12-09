@@ -24,7 +24,7 @@ from phdsim.planning.coverage_sweep import Plot, SweepRobot, plan_coverage_sweep
 from phdsim.planning.x500_trajectory import MODEL_ID, SECONDS_PER_TICK, x500_flight, x500_level_travel_ticks
 from phdsim.sensors.semantic_terrain import (
     CaptureConditions, CapturePose, LidarConfig, RGBConfig, RGBSample, TerrainObservation, capture_lidar, capture_rgb,
-    nadir_footprint_side,
+    nadir_footprint_side, rgb_resolution_cells,
 )
 
 
@@ -96,7 +96,7 @@ def as_capture(observation: TerrainObservation) -> Capture:
     samples = tuple(Sample(sample.xy, sample.rgb if isinstance(sample, RGBSample) else (sample.surface_m,))
                     for sample in observation.samples)
     return Capture(observation.observation_id, observation.sensor_id, observation.modality,
-                   observation.capture_tick, samples)
+                   observation.capture_tick, samples, resolution_cells=observation.resolution_cells)
 
 
 def class_labels(terrain) -> tuple[str, ...]:
@@ -109,8 +109,9 @@ def observe(fields, task: Task, seed: int, conditions: CaptureConditions) -> tup
     args = dict(seed=seed, capture_tick=task.finish_tick, conditions=conditions)
     captures = []
     if "rgb" in task.sensors:
+        res = rgb_resolution_cells(task.standoff_m)
         captures.append(capture_rgb(fields, pose, sensor_id=f"{task.agent_id}-rgb",
-                                    config=RGBConfig(footprint_wh=footprint_wh), **args))
+                                    config=RGBConfig(footprint_wh=footprint_wh, resolution_cells=res), **args))
     if "lidar" in task.sensors:
         captures.append(capture_lidar(fields, pose, sensor_id=f"{task.agent_id}-lidar",
                                       config=LidarConfig(footprint_wh=footprint_wh), **args))

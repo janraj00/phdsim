@@ -56,6 +56,7 @@ class Capture:
     modality: Literal["rgb", "lidar"]
     capture_tick: int
     samples: tuple[Sample, ...]
+    resolution_cells: int = 1
 
 
 @dataclass(frozen=True)
@@ -84,19 +85,23 @@ def extract_features(grid: Grid, captures: Iterable[Capture]) -> tuple[CellFeatu
     for oid, capture in sorted(unique.items()):
         cells = returns[capture.modality]
         channels = 3 if capture.modality == "rgb" else 1
+        res = capture.resolution_cells
         for sample in capture.samples:
             i = grid.index(sample.xy)
             if len(sample.values) != channels or not all(map(isfinite, sample.values)):
                 raise ValueError(f"invalid {capture.modality} sample at {sample.xy}")
             if channels == 3 and not all(0 <= v <= 1 for v in sample.values):
                 raise ValueError("RGB samples must be normalized")
-            cells.setdefault(i, []).append((oid, sample.values))
+            cells.setdefault(i, []).append((oid, sample.values, res))
 
-    def pool(samples):
-        ids, vectors = zip(*samples)
+    def pool(samples, *, finest_only: bool = False):
+        if finest_only:
+            best_res = min(res for _, _, res in samples)
+            samples = [rec for rec in samples if rec[2] == best_res]
+        ids, vectors, _ = zip(*samples)
         return Feature(tuple(map(fmean, zip(*vectors))), tuple(sorted(set(ids))))
 
-    rgb = {i: pool(records) for i, records in returns["rgb"].items()}
+    rgb = {i: pool(records, finest_only=True) for i, records in returns["rgb"].items()}
     heights = {i: pool(records) for i, records in returns["lidar"].items()}
     roughness = {}
     for i, center in heights.items():

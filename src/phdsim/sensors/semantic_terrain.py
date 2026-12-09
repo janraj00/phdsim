@@ -103,6 +103,7 @@ class TerrainObservation:
     visible_mask: tuple[bool, ...]
     valid_mask: tuple[bool, ...]
     samples: tuple[RGBSample | LidarSample, ...]
+    resolution_cells: int = 1
 
     def to_dict(self) -> dict:
         samples = []
@@ -117,6 +118,15 @@ class TerrainObservation:
             "footprint": list(self.footprint), "visible_mask": list(self.visible_mask),
             "valid_mask": list(self.valid_mask), "samples": samples,
         }
+
+
+def rgb_resolution_cells(standoff_m: float, *, nominal_altitude_m: float = 3.0) -> int:
+    """Coarsen RGB detector footprint (in cells per pixel) above nominal_altitude_m."""
+    if not (isfinite(standoff_m) and standoff_m > 0 and isfinite(nominal_altitude_m) and nominal_altitude_m > 0):
+        raise ValueError("standoff_m and nominal_altitude_m must be positive and finite")
+    if standoff_m <= nominal_altitude_m:
+        return 1
+    return max(1, int(standoff_m / nominal_altitude_m + 1e-9))
 
 
 def nadir_footprint_side(standoff_m: float, fov_deg: float, cell_size_m: float) -> int:
@@ -150,15 +160,16 @@ def _support(fields, pose, footprint_wh, sensor_id, capture_tick):
     return rect, cells, origin
 
 
-def _observation(fields, pose, seed, tick, sensor_id, modality, rect, cells, visible, samples):
+def _observation(fields, pose, seed, tick, sensor_id, modality, rect, cells, visible, samples, *, resolution_cells=1):
     valid = {sample.xy for sample in samples}
     grid = (fields.width, fields.height, fields.cell_size_m)
     # Include the realized evidence so changed conditions cannot alias a
     # different payload. The seed itself is never included in the export.
-    identity = (seed, sensor_id, modality, tick, pose, grid, rect, visible, samples)
+    identity = (seed, sensor_id, modality, tick, pose, grid, rect, visible, samples, resolution_cells)
     observation_id = sha256(repr(identity).encode()).hexdigest()
     return TerrainObservation(observation_id, sensor_id, modality, tick, pose, *grid, rect,
-                              visible, tuple(cell in valid for cell in cells), tuple(samples))
+                              visible, tuple(cell in valid for cell in cells), tuple(samples),
+                              resolution_cells=resolution_cells)
 
 
 def _slant_range(fields, pose, x, y):
@@ -196,7 +207,7 @@ def capture_rgb(fields: PhysicalFields, pose: CapturePose, *, seed: int, capture
             measurements[cell] = rgb
     samples = [RGBSample(cell, measurements[cell]) for cell in cells if cell in measurements]
     return _observation(fields, pose, seed, capture_tick, sensor_id, "rgb",
-                        rect, cells, visible, samples)
+                        rect, cells, visible, samples, resolution_cells=config.resolution_cells)
 
 
 def capture_lidar(fields: PhysicalFields, pose: CapturePose, *, seed: int, capture_tick: int,

@@ -1,0 +1,78 @@
+{
+  "name": "bench-online-voi-agri-24x18",
+  "description": "Agri terrain profile (different resolvable confusion pair) comparing zero-calibration online_voi against entropy and calibrated voi_table on 30 seeds.",
+  "terrain": {
+    "profile": "agri",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 65.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "propagation": {
+    "type": "gated",
+    "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "v0_entropy",
+      "label": "Entropia(0.6) · bez kalibracji",
+      "policy": "decentralized",
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}}
+    },
+    {
+      "name": "v1_voi_offline",
+      "label": "VoI offline (20 seedów cal)",
+      "policy": "decentralized",
+      "estimator": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}}
+    },
+    {
+      "name": "v2_online_cold",
+      "label": "Online VoI (cold, 0 cal + P2P)",
+      "policy": "decentralized",
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}}
+    },
+    {
+      "name": "v3_online_warm",
+      "label": "Online VoI (warm prior + adaptacja)",
+      "policy": "decentralized",
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": true, "share_peer_feedback": true}}
+    }
+  ]
+}

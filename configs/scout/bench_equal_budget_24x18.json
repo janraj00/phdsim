@@ -1,0 +1,93 @@
+{
+  "name": "bench-equal-budget-24x18",
+  "description": "Strict equal-fuel comparison (rover_energy_budget=8.0 per rover, 16.0 total) on 30 held-out seeds (24x18) comparing entropy, offline voi_table, and zero-GT online_voi with and without gated P2P propagation.",
+  "terrain": {
+    "profile": "default",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 8.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "e1_ent_none",
+      "label": "Entropia(0.6) · bez propagacji",
+      "policy": "decentralized",
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}},
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "e2_voi_none",
+      "label": "VoI offline · bez propagacji",
+      "policy": "decentralized",
+      "estimator": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "e3_onl_none",
+      "label": "Online VoI (0 cal) · bez propagacji",
+      "policy": "decentralized",
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "e4_ent_gated",
+      "label": "Entropia(0.6) · gated P2P",
+      "policy": "decentralized",
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}},
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}}
+    },
+    {
+      "name": "e5_voi_gated",
+      "label": "VoI offline · gated P2P",
+      "policy": "decentralized",
+      "estimator": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}}
+    },
+    {
+      "name": "e6_onl_gated",
+      "label": "Online VoI (0 cal) · gated P2P",
+      "policy": "decentralized",
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}}
+    }
+  ]
+}

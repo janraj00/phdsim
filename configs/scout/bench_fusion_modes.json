@@ -1,0 +1,98 @@
+{
+  "name": "bench-fusion-modes",
+  "description": "Compare the three mission fusion/payload placement modes: features_at_base, predictions_at_base (Bayesian late fusion), and edge_fusion (joint GMM on rover edge).",
+  "terrain": {
+    "profile": "default",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 65.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "voi_table",
+    "params": {"prob_bins": 8, "prior_strength": 5.0}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "f1_feat_bcast",
+      "label": "Features@base · broadcast",
+      "policy": "decentralized",
+      "comm": {"type": "broadcast_all", "params": {"fusion_mode": "features_at_base"}}
+    },
+    {
+      "name": "f2_pred_bcast",
+      "label": "Predictions@base · broadcast",
+      "policy": "decentralized",
+      "comm": {"type": "broadcast_all", "params": {"fusion_mode": "predictions_at_base"}}
+    },
+    {
+      "name": "f3_edge_bcast",
+      "label": "Edge fusion · broadcast",
+      "policy": "decentralized",
+      "comm": {"type": "broadcast_all", "params": {"fusion_mode": "edge_fusion"}}
+    },
+    {
+      "name": "f4_feat_sel",
+      "label": "Features@base · selective",
+      "policy": "decentralized",
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "features_at_base"}}
+    },
+    {
+      "name": "f5_pred_sel",
+      "label": "Predictions@base · selective",
+      "policy": "decentralized",
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "predictions_at_base"}}
+    },
+    {
+      "name": "f6_edge_sel",
+      "label": "Edge fusion · selective",
+      "policy": "decentralized",
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}}
+    },
+    {
+      "name": "f7_edge_impr",
+      "label": "Edge fusion · selective (improved_only)",
+      "policy": "decentralized",
+      "comm": {
+        "type": "selective",
+        "params": {
+          "peer_rgb_min_entropy": 0.5,
+          "fusion_mode": "edge_fusion",
+          "base_lidar_mode": "improved_only"
+        }
+      }
+    }
+  ]
+}

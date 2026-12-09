@@ -1,0 +1,99 @@
+{
+  "name": "bench-propagation-24x18",
+  "description": "Ablation of cross-modal propagation (none vs naive vs global gated vs connected gated + P2P) on 30 held-out seeds (24x18).",
+  "terrain": {
+    "profile": "default",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 65.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "voi_table",
+    "params": {"prob_bins": 8, "prior_strength": 5.0}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "p0_none_voi",
+      "label": "VoI · bez propagacji",
+      "policy": "decentralized",
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "p1_naive_voi",
+      "label": "VoI · naiwna propagacja (globalna)",
+      "policy": "decentralized",
+      "propagation": {"type": "naive", "params": {"propagate_to_peers": false}}
+    },
+    {
+      "name": "p2_gated_glob",
+      "label": "VoI · bramkowana (globalna, tylko base)",
+      "policy": "decentralized",
+      "propagation": {"type": "gated", "params": {"connected_only": false, "propagate_to_peers": false}}
+    },
+    {
+      "name": "p3_gated_conn",
+      "label": "VoI · bramkowana spójna (tylko base)",
+      "policy": "decentralized",
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": false}}
+    },
+    {
+      "name": "p4_gated_p2p",
+      "label": "VoI · bramkowana spójna + P2P",
+      "policy": "decentralized",
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}}
+    },
+    {
+      "name": "p5_ent_none",
+      "label": "Entropia(0.6) · bez propagacji",
+      "policy": "decentralized",
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}},
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "p6_ent_gated",
+      "label": "Entropia(0.6) · bramkowana spójna + P2P",
+      "policy": "decentralized",
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}},
+      "propagation": {"type": "gated", "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}}
+    }
+  ]
+}

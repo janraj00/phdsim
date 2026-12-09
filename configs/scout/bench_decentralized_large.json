@@ -1,0 +1,130 @@
+{
+  "name": "bench-decentralized-48x36",
+  "description": "Larger 48x36 (1728-cell, 80-tile) map under tight rover energy budget (25.0 per rover, ~1/3 of full sweep) to stress-test samplers, planners, and comm.",
+  "terrain": {
+    "profile": "default",
+    "width": 48,
+    "height": 36,
+    "cell_size_m": 0.5,
+    "patches_per_class": 6,
+    "shade_box": [4, 4, 12, 10]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 10},
+    "cal": {"start": 101, "count": 10},
+    "test": {"start": 2001, "count": 10}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 150.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 25.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "voi_table",
+    "params": {"prob_bins": 8, "prior_strength": 5.0}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "broadcast_all",
+    "params": {}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "v1_bcast",
+      "label": "Grid + Greedy + Broadcast",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140}
+    },
+    {
+      "name": "v2_selcomm",
+      "label": "Grid + Greedy + Selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5}}
+    },
+    {
+      "name": "v3_localrnd",
+      "label": "Local+Rnd + Greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "sampler": {
+        "type": "local_plus_random",
+        "params": {"stride": 4, "max_radius_m": 8.0, "n_nearest": 8, "n_random": 4}
+      },
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5}}
+    },
+    {
+      "name": "v4_c2f",
+      "label": "Coarse2Fine + Greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "sampler": {
+        "type": "coarse_to_fine",
+        "params": {"coarse_stride": 8, "fine_stride": 2, "top_regions": 2, "scan_budget": 16}
+      },
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5}}
+    },
+    {
+      "name": "v5_c2f_beam",
+      "label": "Coarse2Fine + Beam(rate)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "sampler": {
+        "type": "coarse_to_fine",
+        "params": {"coarse_stride": 8, "fine_stride": 2, "top_regions": 2, "scan_budget": 16}
+      },
+      "planner": {
+        "type": "receding_horizon_beam",
+        "params": {"horizon": 3, "beam_width": 5, "min_site_gain": 0.5, "objective": "rate"}
+      },
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5}}
+    },
+    {
+      "name": "v6_c2f_tot",
+      "label": "Coarse2Fine + Beam(total)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "sampler": {
+        "type": "coarse_to_fine",
+        "params": {"coarse_stride": 8, "fine_stride": 2, "top_regions": 2, "scan_budget": 16}
+      },
+      "planner": {
+        "type": "receding_horizon_beam",
+        "params": {"horizon": 3, "beam_width": 5, "min_site_gain": 0.5, "objective": "total"}
+      },
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5}}
+    },
+    {
+      "name": "v7_ent_beam",
+      "label": "Entropia(0.6) + Grid + Beam",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {
+        "type": "receding_horizon_beam",
+        "params": {"horizon": 3, "beam_width": 5, "min_site_gain": 0.0, "objective": "rate"}
+      },
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.6}}
+    }
+  ]
+}

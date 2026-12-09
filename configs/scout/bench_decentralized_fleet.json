@@ -1,0 +1,102 @@
+{
+  "name": "bench-decentralized-fleet",
+  "description": "Unified 5-step decentralized loop for both 2xUAV (adaptive 6m/2m altitude vs fixed 3m sweep) and 2xUGV LiDAR + passive base.",
+  "terrain": {
+    "profile": "default",
+    "width": 24,
+    "height": 18,
+    "cell_size_m": 0.5,
+    "patches_per_class": 3,
+    "shade_box": [2, 2, 5, 4]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 20},
+    "cal": {"start": 101, "count": 20},
+    "test": {"start": 2001, "count": 30}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 3.0,
+    "drone_energy_budget": 65.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 65.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "voi_table",
+    "params": {"prob_bins": 8, "prior_strength": 5.0}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "ugv_to_uav_intents": true}
+  },
+  "uav_sampler": {
+    "type": "regular_grid",
+    "params": {"altitudes_m": [6.0, 2.0]}
+  },
+  "uav_estimator": {
+    "type": "aerial_uncertainty",
+    "params": {"min_fused_entropy": 0.45, "skip_rover_covered": true}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB (stały 3m)",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "v1_uav_fixed",
+      "label": "Stały 2×UAV (3m) + 2×UGV VoI",
+      "policy": "decentralized",
+      "uav_planner": {"type": "fixed_sweep"}
+    },
+    {
+      "name": "v2_uav_greedy",
+      "label": "Aktywny 2×UAV (6m/2m greedy) + 2×UGV",
+      "policy": "decentralized",
+      "uav_planner": {"type": "greedy", "params": {"min_site_gain": 0.5}}
+    },
+    {
+      "name": "v3_uav_beam",
+      "label": "Aktywny 2×UAV (6m/2m beam) + 2×UGV beam",
+      "policy": "decentralized",
+      "uav_planner": {"type": "receding_horizon_beam", "params": {"horizon": 2, "beam_width": 4, "min_site_gain": 0.5}},
+      "planner": {"type": "receding_horizon_beam", "params": {"horizon": 3, "beam_width": 5, "min_site_gain": 0.5}}
+    },
+    {
+      "name": "v4_no_ugv_fb",
+      "label": "Aktywny 2×UAV bez info UGV->UAV",
+      "policy": "decentralized",
+      "uav_planner": {"type": "greedy", "params": {"min_site_gain": 0.5}},
+      "comm": {"type": "selective", "params": {"peer_rgb_min_entropy": 0.5, "ugv_to_uav_intents": false}}
+    },
+    {
+      "name": "v5_full_c2f_beam",
+      "label": "UAV+UGV coarse2fine + beam",
+      "policy": "decentralized",
+      "uav_sampler": {
+        "type": "coarse_to_fine",
+        "params": {"altitudes_m": [6.0, 2.0], "coarse_stride": 6, "fine_stride": 2, "top_regions": 2, "scan_budget": 14}
+      },
+      "uav_planner": {"type": "receding_horizon_beam", "params": {"horizon": 2, "beam_width": 4, "min_site_gain": 0.5}},
+      "sampler": {
+        "type": "coarse_to_fine",
+        "params": {"coarse_stride": 6, "fine_stride": 2, "top_regions": 2, "scan_budget": 14}
+      },
+      "planner": {"type": "receding_horizon_beam", "params": {"horizon": 3, "beam_width": 5, "min_site_gain": 0.5}}
+    }
+  ]
+}

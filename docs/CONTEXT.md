@@ -1,33 +1,87 @@
 # PHDSIM research handoff — SCOUT semantic branch
 
-Updated: **2026-11-27** (branch `scout`).
+Updated: **2026-12-07** (branch `scout`).
 
-> Earlier October PST900/UrbanIng work and November corridors/elevation pilots were removed from branch `scout` after commit `2f3dc96` to keep the active research branch lean (58 tracked files, Python 3.11+ stdlib only). Full history remains available in Git at `2f3dc96`.
+> Earlier October PST900/UrbanIng work and November corridors/elevation pilots were removed from branch `scout` after commit `2f3dc96` to keep the active research branch lean (Python 3.11+ stdlib only). Full history remains available in Git at `2f3dc96`.
 
 ## Frozen project anchors
 
 1. **Task & fleet:** Multi-agent semantic terrain mapping (24 × 18 grid, 0.5 m cells, seeded Earth-analogue profiles) with 2 RGB quadcopters (X500) and 2 LiDAR ground rovers.
 2. **Plug-in perception:** `SemanticEstimator` black-box protocol in `src/phdsim/belief/semantic_terrain.py`, with `JointGMMClassifier(K=3)` in `src/phdsim/belief/semantic_gmm.py` (exact RGB/LiDAR/fused marginalization, fitted strictly on `seeds.fit`).
-3. **Minimal benchmark CLI:** `phdsim scout-bench` (`src/phdsim/cli/scout_bench.py`, `bench_config.py`, `bench_runner.py`, starter config `configs/scout/bench_2uav_2ugv.json`) with disjoint `fit` / `cal` / `test` splits and no network/queue simulation by design.
-4. **Frozen visualizer:** `apps/scout-studio/` for `scout-replay-v1` replays.
+3. **Minimal benchmark CLI:** `phdsim scout-bench` (`src/phdsim/cli/scout_bench.py`, `bench_config.py`, `bench_runner.py`) with disjoint `fit` / `cal` / `test` splits and no radio/queue physics simulation by design.
+4. **Unified decentralized 5-step agent loop for UAV + UGV + passive `base` (implemented 2026-12-04–2026-12-07):**
+   - Per-agent local maps + strictly passive `base` receiver (`src/phdsim/experiments/scout/decentralized_mission.py`); end-of-mission accuracy is evaluated strictly on the map assembled at `base`.
+   - Unified event-driven loop for both UGVs and active multi-altitude UAVs (`fixed_sweep` remains the UAV baseline), with altitude-dependent RGB resolution (`rgb_resolution_cells`: `1` at ≤3 m, `2` at 6 m) and finest-resolution pooling/comm upgrades.
+   - 4 composable plug-ins (`{"type", "params"}` in JSON with top-level defaults and per-variant overrides; legacy shared-map policies remain intact):
+     - `src/phdsim/decision/sampler/`: `regular_grid`, `local_plus_random`, `coarse_to_fine` (all support optional `altitudes_m` for UAVs)
+     - `src/phdsim/decision/estimator/`: `entropy`, `voi_table`, `online_voi` (zero-ground-truth per-agent Empirical-Bayes online VoI from black-box fusion shifts, class-count-invariant `max_rgb_confidence` + `confidence_bins`), `aerial_uncertainty`
+     - `src/phdsim/decision/planner/`: `greedy`, `receding_horizon_beam` (plus `fixed_sweep` for UAVs; unified 3D X500 / 2D ground `transition_cost`)
+     - `src/phdsim/decision/comm/`: `broadcast_all`, `selective` with 3-way `fusion_mode` switch (`features_at_base`, `predictions_at_base`, `edge_fusion`)
+     - `src/phdsim/decision/propagation/`: `none`, `naive` (ungated ablation), `gated` (3-gate source/target/consistency + anchor-seeded 4-connected BFS, zero single-linkage chaining)
+   - Verified with 44 Python unit tests + 4 SCOUT Studio JS tests (`scout-replay-v1` frames include `messages`).
+5. **Frozen visualizer:** `apps/scout-studio/` for `scout-replay-v1` replays.
 
-## Latest verified pilot results (30 held-out seeds `2001–2030`)
+## Latest verified pilot results
 
-Fitted on `seeds.fit` (`11–30`), VoI calibrated on `seeds.cal` (`101–120`), evaluated on `seeds.test` (`2001–2030`) with `JointGMMClassifier(K=3)`. These are synthetic pilot results, not confirmed research novelty.
+All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` splits. These are synthetic pilot results, not confirmed research novelty.
 
-| Variant | Policy | Mean accuracy | Delta vs RGB | Mean rover visits | Mean rover energy | Mean ticks |
-|---|---|---:|---:|---:|---:|---:|
-| `rgb_only` | `rgb_only` | 73.01% | — | 0.00 | 0.00 | 33.0 |
-| `selective_voi_10` | `selective_rovers_voi` (gain ≥ 1.0) | 79.65% | +6.64 pp | 5.63 | 16.67 | 41.5 |
-| `selective_voi_05` | `selective_rovers_voi` (gain ≥ 0.5) | 80.21% | +7.20 pp | 6.40 | 18.47 | 42.7 |
-| `selective_entropy` | `selective_rovers_entropy` (H ≥ 0.6) | 82.31% | +9.30 pp | 12.47 | 30.86 | 55.3 |
-| `full_ground` | `full_ground_sweep` | 81.84% | +8.83 pp | 20.00 | 38.44 | 57.0 |
+### Decentralized base-evaluated pilot — `24×18`, 30 seeds (`2001–2030`, `configs/scout/bench_decentralized.json`)
 
-### Key diagnostic takeaway
-- At matched budget (~6 rover visits, ~18 energy), offline-calibrated `selective_voi_05` achieves **80.21%** versus **78.27%** for `selective_rovers_entropy` at threshold `0.8` (**+1.94 pp** at matched cost), and cuts rover visits by 49% / mission time by 12.6 ticks relative to `selective_entropy` (`0.6`).
-- However, static offline-only VoI calibration averages across calibration fields and assigns negative mean gain (`-0.08`) to `low_vegetation vs exposed_soil`, causing it to skip brown patches entirely and trail `selective_entropy` (`0.6`) by ~2.1 pp when double the ground budget is available.
+| Variant | Sampler | Estimator | Planner | Comm | Acc % | Δ RGB | Visits | Rov E | Ticks | Cells | Eval | ms |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `rgb_only` | — | — | — | — | 73.01 | +0.00 | 0.00 | 0.00 | 33.0 | 0.0 | 0.0 | 0.00 |
+| `v1_bcast` | `regular_grid` | `voi_table` | `greedy` | `broadcast_all` | 80.29 | +7.28 | 6.10 | 18.24 | 41.4 | 2824.1 | 171.5 | 15.27 |
+| `v2_selcomm` | `regular_grid` | `voi_table` | `greedy` | `selective` | 80.12 | +7.11 | 6.17 | 18.66 | 42.7 | 1029.7 | 136.1 | 8.11 |
+| `v3_localrnd` | `local_plus_random` | `voi_table` | `greedy` | `selective` | 80.58 | +7.57 | 8.03 | 20.17 | 45.0 | 1054.8 | 137.2 | 9.75 |
+| `v4_c2f` | `coarse_to_fine` | `voi_table` | `greedy` | `selective` | 79.88 | +6.87 | 6.90 | 17.68 | 42.1 | 1025.2 | 199.1 | 11.94 |
+| `v5_c2f_beam` | `coarse_to_fine` | `voi_table` | `receding_horizon_beam` | `selective` | 80.46 | +7.45 | 7.33 | 18.09 | 42.8 | 1032.7 | 203.9 | 14.97 |
+| `v6_ent_beam` | `regular_grid` | `entropy` | `receding_horizon_beam` | `selective` | 81.98 | +8.97 | 12.93 | 31.01 | 55.3 | 986.4 | 104.2 | 11.19 |
 
-## Candidate next directions
-1. **Offline prior + online VoI adaptation (without ground truth):** Update per-pair VoI estimates online during a mission using observable cross-modal shifts (e.g. `KL(P_fused || P_rgb)`, entropy reduction, or label flips) and evaluate under terrain/illumination domain shift.
-2. **Cross-modal adaptation from rovers to aerial map:** Propagate confirmed LiDAR+RGB rover observations to visually similar unvisited RGB cells on the same plot.
-3. **Adaptive drone altitude (6 m / 2 m) + 2 rovers:** Extend active acquisition beyond ground dispatch to aerial standoff selection.
+### Fusion/payload placement pilot — `24×18`, 30 seeds (`configs/scout/bench_fusion_modes.json`)
+- Under `broadcast_all`: `features_at_base` **80.29%**, `predictions_at_base` **80.15%**, `edge_fusion` **80.10%** (`base` sends zero raw features and never runs `SemanticEstimator` in the latter two).
+- Under `selective`: `features_at_base` **80.12%**, `predictions_at_base` **79.87%**, `edge_fusion` **79.84%** (`~1024–1030` cells vs `2824`).
+
+### Cross-modal propagation ablation — `24×18`, 30 seeds (`configs/scout/bench_propagation.json`, `selective` + `edge_fusion`)
+
+| Variant | Estimator | Prop | Acc % | Δ RGB | Visits | Rov E | PropC | BlkC |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `rgb_only` | — | — | 73.01 | +0.00 | 0.00 | 0.00 | 0.0 | 0.0 |
+| `p0_none_voi` | `voi_table` | `none` | 79.84 | +6.83 | 6.17 | 18.66 | 0.0 | 0.0 |
+| `p1_naive_voi` | `voi_table` | `naive` (global, base-only) | 72.34 | -0.67 | 6.17 | 18.66 | 190.2 | 0.0 |
+| `p2_gated_glob` | `voi_table` | `gated` (global, base-only) | 79.22 | +6.21 | 6.17 | 18.66 | 70.4 | 42.5 |
+| `p3_gated_conn` | `voi_table` | `gated` (anchor-BFS `4 m`, base-only) | **80.90** | **+7.89** | 6.17 | 18.66 | 32.1 | 7.9 |
+| `p4_gated_p2p` | `voi_table` | `gated` (anchor-BFS `4 m`, + P2P) | **80.78** | **+7.77** | **4.50** | **15.08** | 43.0 | 6.5 |
+| `p5_ent_none` | `entropy` | `none` | 81.54 | +8.53 | 12.37 | 31.23 | 0.0 | 0.0 |
+| `p6_ent_gated` | `entropy` | `gated` (anchor-BFS `4 m`, + P2P) | **83.19** | **+10.19** | **10.67** | **29.41** | 71.0 | 7.9 |
+
+### Larger map tight-budget pilot — `48×36` (1728 cells, 80 tiles, rover budget 25.0), 10 seeds
+- Baseline (`configs/scout/bench_decentralized_large.json`): `rgb_only` **74.13%** (`122.0` ticks); `v1_bcast` **78.80%** (`9071` cells) vs `v2_selcomm` **78.79%** (`-60.4%` cells -> `3588`). All non-propagating variants saturate near ~78.5–79.0% because rovers physically reach only ~18% of tiles.
+- Cross-modal propagation ablation (`configs/scout/bench_propagation_large.json`, `selective` + `edge_fusion`):
+
+| Variant | Estimator | Prop | Acc % | Δ RGB | Visits | Rov E | PropC | BlkC |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `rgb_only` | — | — | 74.13 | +0.00 | 0.00 | 0.00 | 0.0 | 0.0 |
+| `p0_none_voi` | `voi_table` | `none` | 78.70 | +4.57 | 13.00 | 48.36 | 0.0 | 0.0 |
+| `p1_naive_voi` | `voi_table` | `naive` (global, base-only) | 69.92 | -4.20 | 13.00 | 48.36 | 933.2 | 0.0 |
+| `p2_gated_conn` | `voi_table` | `gated` (anchor-BFS `4 m`, base-only) | **81.99** | **+7.87** | 13.00 | 48.36 | 186.1 | 47.4 |
+| `p3_gated_p2p` | `voi_table` | `gated` (anchor-BFS `4 m`, + P2P) | **83.22** | **+9.09** | **9.80** | **46.91** | 216.2 | 37.2 |
+| `p4_ent_none` | `entropy` | `none` | 78.80 | +4.68 | 14.30 | 48.30 | 0.0 | 0.0 |
+| `p5_ent_gated` | `entropy` | `gated` (anchor-BFS `4 m`, + P2P) | **82.55** | **+8.42** | **11.40** | 48.41 | 273.7 | 48.5 |
+
+### Zero-ground-truth `online_voi` pilot (all with `selective` + `edge_fusion` + `gated` anchor-BFS `4 m` + P2P)
+- **`agri` profile (`24×18`, 30 seeds, `configs/scout/bench_online_voi_agri.json`):** `rgb_only` **80.34%**; `entropy` **92.15%** (`9.77` visits, `27.84` E); offline `voi_table` (20 `cal` seeds) **91.33%** (`8.27` visits, `24.30` E); cold-start `online_voi` (**0 `cal` seeds**) **91.98%** (`8.10` visits, `23.77` E — beats `voi_table` on accuracy, visits, and energy simultaneously).
+- **`default` profile (`24×18`, 30 seeds, `configs/scout/bench_online_voi.json`):** `rgb_only` **73.01%**; offline `voi_table` **80.78%** (`4.50` visits, `15.08` E); cold-start `online_voi` (`expected_acc_gain` + P2P) **82.31%** (`9.80` visits, `27.01` E); cold-start `online_voi` (`entropy_drop` + P2P) **82.98%** (`9.80` visits, `28.20` E); `entropy` **83.19%** (`10.67` visits, `29.41` E).
+- **Illumination domain shift (`48×36` tight budget, `fit`/`cal` at `1.0` → `test` at `0.70`, 10 seeds, `configs/scout/bench_online_voi_illum.json`):** `rgb_only` **53.28%**; `entropy` **55.39%** (`+2.11 pp`); stale offline `voi_table` **56.48%** (`+3.20 pp`); cold-start `online_voi` (**0 `cal` seeds**) **56.77%** (`+3.49 pp`, #1 across all variants).
+
+### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
+- `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
+- `v2_uav_greedy` (active 6 m `res=2` / 2 m `res=1`): **79.47%**, UAV E `100.40`, Rov E `18.30`, `1726.8` cells.
+- `v3_uav_beam` (active beam UAV + beam UGV): **79.32%**, UAV E `100.94`, Rov E `17.33`.
+
+## Next research stage (designed, not yet implemented)
+
+1. **General propagator-coupled acquisition (`influence` / kernel leverage):**
+   - Expose a domain-agnostic `expected_influence` hook on the propagator / similarity kernel so any estimator (`voi_table`, `online_voi`, `entropy`) can optionally account for downstream propagation impact without hardcoding RGB/spatial heuristics inside the estimator.
+2. **Classifier diversity & multi-domain stress tests:**
+   - Validate the full decentralized stack (`online_voi` + `gated` propagation + `selective` `edge_fusion`) with a second black-box `SemanticEstimator` plug-in (e.g., neural/MLP or `TerrainClassifier`) to confirm true model-agnosticism.
+
