@@ -8,8 +8,9 @@ git-ignored `runs/` paths.
 
 Read `docs/CONTEXT.md` before continuing research or implementation. It records
 the latest user decisions, verified experiment state and next work. Use
-`README.md` for entry points and `docs/SCOUT_SEMANTIC_ENVIRONMENT.md` for the
-semantic terrain design.
+`docs/CODEBASE_MAP.md` for a file-by-file module/plug-in/config map, `README.md`
+for entry points, and `docs/SCOUT_SEMANTIC_ENVIRONMENT.md` for the semantic
+terrain design.
 
 - Write maintained repository documentation in English; communicate with the
   user in the language of their current request.
