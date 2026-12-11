@@ -5,13 +5,18 @@ services:
       - sh
       - -c
       - |
+        mkdir -p /app/runs
         if ! find /app/runs -name 'mission*.json' -print -quit 2>/dev/null | grep -q .; then
-          echo "No replays found in /app/runs — generating a quick 1-seed demo replay..."
-          python3 -m phdsim.cli scout-bench \
-            --config configs/scout/bench_propagation.json \
-            --test-seeds 2001 \
-            --replay-seeds 2001 \
-            --output /app/runs/demo-propagation-2001
+          (
+            echo "Generating quick 1-seed demo replay into /app/runs/demo-propagation-2001..."
+            rm -rf /app/runs/demo-propagation-2001
+            python3 -m phdsim.cli scout-bench \
+              --config configs/scout/bench_propagation.json \
+              --test-seeds 2001 \
+              --replay-seeds 2001 \
+              --output /app/runs/demo-propagation-2001 \
+            && echo "Demo replays ready — refresh SCOUT Studio in your browser."
+          ) &
         fi
         exec python3 apps/scout-studio/serve.py --host 0.0.0.0 --port 8768 --runs /app/runs
     ports:
