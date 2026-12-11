@@ -72,6 +72,7 @@ def discover_missions(runs_dir: Path) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, default=RUNS_DIR, help="Directory scanned for scout-replay-v1 JSON files")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (use 0.0.0.0 inside Docker)")
     parser.add_argument("--port", type=int, default=8768)
     args = parser.parse_args()
 
@@ -134,8 +135,9 @@ def main() -> None:
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"SCOUT Studio  http://127.0.0.1:{server.server_port}/", flush=True)
+    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+        display_host = "localhost" if args.host == "0.0.0.0" else args.host
+        print(f"SCOUT Studio  http://{display_host}:{server.server_port}/", flush=True)
         server.serve_forever()
 
 

@@ -1,0 +1,28 @@
+services:
+  scout-studio:
+    build: .
+    command:
+      - sh
+      - -c
+      - |
+        if ! find /app/runs -name 'mission*.json' -print -quit 2>/dev/null | grep -q .; then
+          echo "No replays found in /app/runs — generating a quick 1-seed demo replay..."
+          python3 -m phdsim.cli scout-bench \
+            --config configs/scout/bench_propagation.json \
+            --test-seeds 2001 \
+            --replay-seeds 2001 \
+            --output /app/runs/demo-propagation-2001
+        fi
+        exec python3 apps/scout-studio/serve.py --host 0.0.0.0 --port 8768 --runs /app/runs
+    ports:
+      - "8768:8768"
+    volumes:
+      - ./runs:/app/runs
+    restart: unless-stopped
+
+  scout-bench:
+    build: .
+    profiles: ["cli"]
+    volumes:
+      - ./runs:/app/runs
+    entrypoint: ["python3", "-m", "phdsim.cli", "scout-bench"]

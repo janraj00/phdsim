@@ -38,6 +38,23 @@ PYTHONPATH=src python3 -m phdsim.cli scout-bench \
   --output runs/scout-decentralized-30seeds
 ```
 
+### Docker & SCOUT Studio (replay viewer)
+
+Start SCOUT Mission Studio on port `8768` (if `runs/` has no replays yet, it automatically generates a quick 1-seed showcase from `configs/scout/bench_propagation.json`):
+
+```bash
+docker compose up --build
+```
+
+Run any benchmark or unit tests inside Docker (outputs land in local `./runs/`):
+
+```bash
+docker compose run --rm scout-bench \
+  --config configs/scout/bench_propagation_large.json \
+  --test-seeds 2001 --replay-seeds 2001 \
+  --output runs/demo-large-2001
+```
+
 ## Architecture
 
 | Module | Responsibility |

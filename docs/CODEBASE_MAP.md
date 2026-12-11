@@ -17,7 +17,8 @@ Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib o
 | `configs/scout/` | Benchmark JSON configs and terrain profiles (`profiles/agri.json`). |
 | `src/phdsim/` | Python package (simulation, plug-in perception, modular decentralized decision loop, CLI). |
 | `tests/` | Python `unittest` suite (44 tests). |
-| `apps/scout-studio/` | Frozen offline WebGL2 replay visualizer (`scout-replay-v1`) + 4 Node.js tests. |
+| `apps/scout-studio/` | Frozen offline WebGL2 replay visualizer (`scout-replay-v1`, `serve.py --host/--port`) + 4 Node.js tests. |
+| `Dockerfile`, `docker-compose.yml` | Zero-dependency container setup serving SCOUT Studio (`8768`, auto-seeds a demo replay if `runs/` is empty) and a `scout-bench` CLI profile. |
 | `runs/` | Git-ignored output directory for benchmark results and replays. |
 
 ---
