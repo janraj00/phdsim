@@ -1,4 +1,4 @@
-"""Protocol for outgoing communication policies to base and peer robots."""
+"""Protocol and core identifiers for outgoing communication policies."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ from phdsim.belief.semantic_terrain import Capture
 from phdsim.decision.types import AgentMapState, Message, PeerIntent
 
 
+BASE_ID = "base"
 AgentRole = Literal["uav", "ugv"]
 
 
 @runtime_checkable
 class CommPolicy(Protocol):
-    """Decide which captures and intent metadata an agent transmits."""
+    """Decide which captures, predictions, and intents an agent transmits."""
 
     def select_after_capture(
         self,

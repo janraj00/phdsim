@@ -62,8 +62,10 @@ All active decentralized components plug into the unified 5-step event loop via 
   - `__init__.py` — `PLANNER_TYPES`, `validate_planner_params`, `build_planner`.
 - `src/phdsim/decision/comm/`
   - `protocol.py` — `CommPolicy` protocol, `BASE_ID`, `AgentRole`.
-  - `policies.py` — `BroadcastAllComm` (`broadcast_all`), `SelectiveComm` (`selective`), bidirectional UAV↔UAV / UAV→UGV / UGV→UAV / UGV↔UGV filtering, resolution upgrades, 4-neighbor LiDAR preservation, and 3-way `fusion_mode` (`features_at_base`, `predictions_at_base`, `edge_fusion`).
-  - `__init__.py` — `COMM_TYPES`, `FUSION_MODES`, `validate_comm_params`, `build_comm`.
+  - `payload.py` — Shared payload encoding (`encode_base_predictions`, `subset_capture`, `lidar_with_neighbors`), `SentCellLedger` deduplication/resolution tracker, and `route_anchors`.
+  - `broadcast.py` — `BroadcastAllComm` (`broadcast_all` baseline).
+  - `selective.py` — `SelectiveComm` (`selective`) + validated `SelectiveCommConfig` (bidirectional UAV↔UAV / UAV→UGV / UGV→UAV / UGV↔UGV rules and 3-way `fusion_mode`).
+  - `__init__.py` — `COMM_TYPES`, `FUSION_MODES`, `build_comm`, `validate_comm_params`, re-exports.
 - `src/phdsim/decision/propagation/`
   - `protocol.py` — `CrossModalPropagator` protocol (`extract_anchors`, `propagate`).
   - `propagators.py` — `NonePropagator` (`none`), `NaivePropagator` (`naive`, ungated global RGB ablation), `GatedPropagator` (`gated`, 3-gate source/target/consistency + anchor-seeded 4-connected BFS with zero single-linkage chaining).

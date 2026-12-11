@@ -24,7 +24,7 @@ from phdsim.belief.semantic_terrain import (
     extract_features,
 )
 from phdsim.decision.acquisition.semantic import footprint_indices
-from phdsim.decision.comm import BASE_ID, AgentRole, CommPolicy
+from phdsim.decision.comm import BASE_ID, AgentRole, CommPolicy, route_anchors
 from phdsim.decision.estimator import CandidateEstimator
 from phdsim.decision.planner import RoverPlanner
 from phdsim.decision.propagation import CrossModalPropagator, NonePropagator
@@ -523,21 +523,18 @@ def run_decentralized_mission(
                     )
                     if anchors:
                         anchor_tuple = tuple(anchors)
-                        outgoing.append(
-                            Message(sender_id=task.agent_id, recipient_id=BASE_ID, tick=tick, anchors=anchor_tuple)
-                        )
                         if active_propagator.propagate_to_peers:
                             sender_belief.ingest_anchors(anchor_tuple)
-                            for peer in all_peers:
-                                if peer != task.agent_id and peer_roles[peer] == "ugv":
-                                    outgoing.append(
-                                        Message(
-                                            sender_id=task.agent_id,
-                                            recipient_id=peer,
-                                            tick=tick,
-                                            anchors=anchor_tuple,
-                                        )
-                                    )
+                        outgoing.extend(
+                            route_anchors(
+                                task.agent_id,
+                                tick,
+                                anchor_tuple,
+                                all_peers,
+                                peer_roles,
+                                to_peers=active_propagator.propagate_to_peers,
+                            )
+                        )
 
             deliver(outgoing, tick_msg_records)
 
