@@ -63,8 +63,9 @@ All active decentralized components plug into the unified 5-step event loop via 
 - `src/phdsim/decision/comm/`
   - `protocol.py` — `CommPolicy` protocol, `BASE_ID`, `AgentRole`.
   - `payload.py` — Shared payload encoding (`encode_base_predictions`, `subset_capture`, `lidar_with_neighbors`), `SentCellLedger` deduplication/resolution tracker, and `route_anchors`.
-  - `broadcast.py` — `BroadcastAllComm` (`broadcast_all` baseline).
-  - `selective.py` — `SelectiveComm` (`selective`) + validated `SelectiveCommConfig` (bidirectional UAV↔UAV / UAV→UGV / UGV→UAV / UGV↔UGV rules and 3-way `fusion_mode`).
+  - `policies/` — Concrete policy plug-ins (add new policies here):
+    - `broadcast.py` — `BroadcastAllComm` (`broadcast_all` baseline).
+    - `selective.py` — `SelectiveComm` (`selective`) + validated `SelectiveCommConfig` (bidirectional UAV↔UAV / UAV→UGV / UGV→UAV / UGV↔UGV rules and 3-way `fusion_mode`).
   - `__init__.py` — `COMM_TYPES`, `FUSION_MODES`, `build_comm`, `validate_comm_params`, re-exports.
 - `src/phdsim/decision/propagation/`
   - `protocol.py` — `CrossModalPropagator` protocol (`extract_anchors`, `propagate`).

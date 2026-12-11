@@ -5,10 +5,9 @@ from __future__ import annotations
 from dataclasses import fields
 from typing import Any
 
-from phdsim.decision.comm.broadcast import BroadcastAllComm
 from phdsim.decision.comm.payload import SentCellLedger, route_anchors
+from phdsim.decision.comm.policies import BroadcastAllComm, SelectiveComm, SelectiveCommConfig
 from phdsim.decision.comm.protocol import BASE_ID, AgentRole, CommPolicy
-from phdsim.decision.comm.selective import SelectiveComm, SelectiveCommConfig
 from phdsim.decision.types import FUSION_MODES
 
 
