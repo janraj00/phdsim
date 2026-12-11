@@ -1,6 +1,6 @@
-# PHDSIM Codebase Map (Branch `scout`)
+# PHDSIM Codebase Map (Branch `master`)
 
-Agent-oriented map of what lives where on branch `scout` (Python 3.11+ stdlib only, zero external Python dependencies). Read `AGENTS.md` for project rules and `docs/CONTEXT.md` for current research state and verified pilot results.
+Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib only, zero external Python dependencies). Read `AGENTS.md` for project rules and `docs/CONTEXT.md` for current research state and verified pilot results.
 
 ---
 

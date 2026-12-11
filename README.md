@@ -2,7 +2,7 @@
 
 Minimal, zero-dependency Python 3.11+ benchmark for multi-agent semantic terrain mapping and selective cross-modal information acquisition (**2× UAV RGB + 2× UGV LiDAR**).
 
-> Earlier October PST900/UrbanIng code and November corridors/elevation prototypes were removed from branch `scout` to keep this branch focused and lean; full history remains intact in Git at commit `2f3dc96`.
+> Earlier October PST900/UrbanIng code and November corridors/elevation prototypes were removed from `master` to keep the main branch focused and lean; full history remains intact in Git at commit `2f3dc96`.
 
 ## Quick start
 

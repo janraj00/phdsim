@@ -1,8 +1,8 @@
 # PHDSIM research handoff — SCOUT semantic branch
 
-Updated: **2026-12-07** (branch `scout`).
+Updated: **2026-12-11** (branch `master`).
 
-> Earlier October PST900/UrbanIng work and November corridors/elevation pilots were removed from branch `scout` after commit `2f3dc96` to keep the active research branch lean (Python 3.11+ stdlib only). Full history remains available in Git at `2f3dc96`.
+> Earlier October PST900/UrbanIng work and November corridors/elevation pilots were removed from `master` after commit `2f3dc96` to keep the active research branch lean (Python 3.11+ stdlib only). Full history remains available in Git at `2f3dc96`.
 
 ## Frozen project anchors
 

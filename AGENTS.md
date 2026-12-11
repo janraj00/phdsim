@@ -1,6 +1,6 @@
 # PHDSIM project context
 
-Branch `scout` is a lean synthetic benchmark for multi-agent semantic terrain
+Branch `master` is a lean synthetic benchmark for multi-agent semantic terrain
 mapping and selective cross-modal acquisition (**2× UAV RGB + 2× UGV LiDAR**).
 Earlier PST900/UrbanIng code and corridors/elevation prototypes were pruned
 after commit `2f3dc96` (full history remains in Git). Keep generated outputs in
