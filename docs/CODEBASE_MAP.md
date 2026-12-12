@@ -16,7 +16,7 @@ Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib o
 | `docs/SCOUT_SEMANTIC_WORKSTREAMS.md` | Earlier SCOUT workstream notes. |
 | `configs/scout/` | Benchmark JSON configs and terrain profiles (`profiles/agri.json`). |
 | `src/phdsim/` | Python package (simulation, plug-in perception, modular decentralized decision loop, CLI). |
-| `tests/` | Python `unittest` suite (44 tests). |
+| `tests/` | Python `unittest` suite (49 tests). |
 | `apps/scout-studio/` | Frozen offline WebGL2 replay visualizer (`scout-replay-v1`, `serve.py --host/--port`) + 4 Node.js tests. |
 | `Dockerfile`, `docker-compose.yml` | Zero-dependency container setup serving SCOUT Studio (`8768`, auto-seeds a demo replay if `runs/` is empty) and a `scout-bench` CLI profile. |
 | `runs/` | Git-ignored output directory for benchmark results and replays. |
@@ -43,7 +43,7 @@ Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib o
 ### Modular Decentralized Decision Stack (`src/phdsim/decision/`)
 All active decentralized components plug into the unified 5-step event loop via `{"type": ..., "params": {...}}` in JSON:
 
-- `src/phdsim/decision/types.py` — Shared immutable contracts: `CandidateSite`, `ScoredCandidate`, `PeerIntent`, `RoverState` (supports both `uav` and `ugv`), `PlannedAssignment`, `transition_cost` (2D ground / 3D X500 flight), `ReferenceAnchor`, `AgentMapState`, `CellPredictionUpdate`, `Message`.
+- `src/phdsim/decision/types.py` — Shared immutable contracts: `CandidateSite`, `ScoredCandidate`, `PeerIntent`, `RoverState` (supports both `uav` and `ugv`), `PlannedAssignment`, `transition_cost` (2D ground / 3D X500 flight), `ReferenceAnchor`, `AgentMapState` (with `rgb_features`), `CellPredictionUpdate`, `Message`.
 - `src/phdsim/decision/sampler/`
   - `protocol.py` — `CandidateSampler` protocol.
   - `samplers.py` — `RegularGridSampler` (`regular_grid`), `LocalPlusRandomSampler` (`local_plus_random`), `CoarseToFineSampler` (`coarse_to_fine`). Supports UGV and multi-altitude UAV (`altitudes_m`), radius/scan limits, and skips `propagated_cells` for UGVs.
@@ -53,6 +53,7 @@ All active decentralized components plug into the unified 5-step event loop via 
   - `entropy.py` — `EntropyEstimator` (`entropy`, normalized Shannon entropy baseline).
   - `voi.py` — `VoITableEstimator` (`voi_table`, wraps offline `CrossModalGainEstimator` calibrated on `seeds.cal`).
   - `online_voi.py` — `OnlineVoIEstimator` (`online_voi`, zero-ground-truth per-agent Empirical-Bayes online VoI updated from black-box fusion shifts `expected_acc_gain` / `entropy_drop` / `kl_shift`; class-count invariant via `max_rgb_confidence` + `confidence_bins`).
+  - `propagated.py` — `PropagatedValueEstimator` (`propagated`, domain-agnostic wrapper coupling any base estimator with the active `CrossModalPropagator.expected_influence`, populating discounted halo `cell_scores` for submodular beam planning).
   - `aerial.py` — `AerialUncertaintyEstimator` (`aerial_uncertainty`, multi-altitude UAV detail-gain estimator).
   - `__init__.py` — `ESTIMATOR_TYPES`, `validate_estimator_params`, `build_estimator`.
 - `src/phdsim/decision/planner/`
@@ -68,8 +69,8 @@ All active decentralized components plug into the unified 5-step event loop via 
     - `selective.py` — `SelectiveComm` (`selective`) + validated `SelectiveCommConfig` (bidirectional UAV↔UAV / UAV→UGV / UGV→UAV / UGV↔UGV rules and 3-way `fusion_mode`).
   - `__init__.py` — `COMM_TYPES`, `FUSION_MODES`, `build_comm`, `validate_comm_params`, re-exports.
 - `src/phdsim/decision/propagation/`
-  - `protocol.py` — `CrossModalPropagator` protocol (`extract_anchors`, `propagate`).
-  - `propagators.py` — `NonePropagator` (`none`), `NaivePropagator` (`naive`, ungated global RGB ablation), `GatedPropagator` (`gated`, 3-gate source/target/consistency + anchor-seeded 4-connected BFS with zero single-linkage chaining).
+  - `protocol.py` — `CrossModalPropagator` protocol (`extract_anchors`, `propagate`, `expected_influence`).
+  - `propagators.py` — `NonePropagator` (`none`), `NaivePropagator` (`naive`, ungated global RGB ablation), `GatedPropagator` (`gated`, 3-gate source/target/consistency + anchor-seeded 4-connected BFS with zero single-linkage chaining + prototype-clustered `expected_influence`).
   - `__init__.py` — `PROPAGATION_TYPES`, `validate_propagation_params`, `build_propagator`.
 - `src/phdsim/decision/acquisition/` *(legacy shared-map policies kept intact for comparison)*
   - `semantic.py` — `AerialPlanner`, `cell_uncertainty`, `footprint_indices`.
@@ -112,6 +113,9 @@ All active decentralized components plug into the unified 5-step event loop via 
 | `bench_online_voi_agri.json` | 24×18 (30 seeds, `agri` profile) zero-cal `online_voi` vs calibrated `voi_table`. |
 | `bench_online_voi_illum.json` | 48×36 tight-budget (10 seeds) illumination domain shift (`1.0 -> 0.70`). |
 | `bench_equal_budget_24x18.json` | 24×18 strict equal-fuel (`rover_energy_budget=8.0`, 30 seeds) estimator comparison. |
+| `bench_propagated_est_24x18.json` | 24×18 tight-budget (30 seeds) `PropagatedValueEstimator` comparison. |
+| `bench_propagated_est_large.json` | 48×36 slow-UAV (`3 m`, 10 seeds) `PropagatedValueEstimator` greedy & beam ablation. |
+| `bench_propagated_est_overview.json` | 48×36 fast-UAV overview (`6 m`, 10 seeds) `PropagatedValueEstimator` greedy & beam ablation. |
 | `profiles/agri.json` | Alternative 3-class agricultural terrain profile (`exposed_soil`, `gravel`, `low_vegetation`). |
 
 ---
@@ -123,6 +127,7 @@ All active decentralized components plug into the unified 5-step event loop via 
 | `tests/test_scout_decentralized.py` | Unified UAV+UGV 5-step loop, passive `base`, samplers, beam planner, altitude resolution, selective comm, 3 fusion modes, CLI smoke. |
 | `tests/test_scout_propagation.py` | 3-gate propagation, visual-alias blocking, anchor-BFS anti-chaining, edge-fusion protection, end-to-end P2P anchors. |
 | `tests/test_scout_online_voi.py` | Zero-GT signals, decentralized per-agent state isolation, warm-start shift adaptation, zero-`cal` end-to-end run, 3-vs-20 class-count invariance. |
+| `tests/test_scout_propagated_estimator.py` | `GatedPropagator.expected_influence`, patch-size leverage, visual barriers & masked cells, `OnlineVoIEstimator` forwarding, submodular beam non-double-counting, CLI smoke. |
 | `tests/test_scout_bench.py` | Legacy benchmark runner, validation rules, replay/CSV export. |
 | `tests/test_scout_semantic_gmm.py` | `JointGMMClassifier` protocol and marginalization. |
 | `tests/test_scout_semantic_mission.py` | Legacy semantic mission timing and X500 trajectory constraints. |

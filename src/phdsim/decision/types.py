@@ -147,6 +147,7 @@ class AgentMapState:
     rover_covered_cells: frozenset[int] = frozenset()
     propagated_cells: frozenset[int] = frozenset()
     agent_id: str = ""
+    rgb_features: tuple[tuple[float, float, float] | None, ...] = ()
 
 
 @dataclass(frozen=True)

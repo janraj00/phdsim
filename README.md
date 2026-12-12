@@ -65,10 +65,10 @@ docker compose run --rm scout-bench \
 | `src/phdsim/belief/semantic_gmm.py` | Plug-in `JointGMMClassifier` (diagonal EM GMM with exact RGB/LiDAR/fused marginalization). |
 | `src/phdsim/planning/` | Fixed aerial sweep (`coverage_sweep.py`) and X500 trajectory timing (`x500_trajectory.py`). |
 | `src/phdsim/decision/sampler/` | Bounded candidate site samplers (`regular_grid`, `local_plus_random`, `coarse_to_fine`). |
-| `src/phdsim/decision/estimator/` | Candidate value estimators (`entropy`, `voi_table`, `online_voi`, `aerial_uncertainty`) operating only on proposed sites. |
+| `src/phdsim/decision/estimator/` | Candidate value estimators (`entropy`, `voi_table`, `online_voi`, `propagated`, `aerial_uncertainty`) operating only on proposed sites. |
 | `src/phdsim/decision/planner/` | Acquisition planners (`greedy`, `receding_horizon_beam`) for 2D UGV and 3D UAV. |
 | `src/phdsim/decision/comm/` | Outgoing message policies (`broadcast_all`, `selective`) with `fusion_mode` switch (`features_at_base`, `predictions_at_base`, `edge_fusion`). |
-| `src/phdsim/decision/propagation/` | Cross-modal propagation plug-ins (`none`, `naive`, `gated` 3-gate anchor-BFS). |
+| `src/phdsim/decision/propagation/` | Cross-modal propagation plug-ins (`none`, `naive`, `gated` 3-gate anchor-BFS + `expected_influence`). |
 | `src/phdsim/decision/acquisition/` | Legacy shared-map dispatchers (`semantic.py`, `semantic_rover.py`, `semantic_voi.py`). |
 | `src/phdsim/evaluation/semantic_terrain.py` | Offline ground-truth evaluation metrics. |
 | `src/phdsim/experiments/scout/` | Mission simulators (`semantic_mission.py`, `decentralized_mission.py`), config/runner (`bench_config.py`, `bench_runner.py`), provenance (`provenance.py`). |

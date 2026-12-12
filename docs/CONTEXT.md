@@ -14,11 +14,11 @@ Updated: **2026-12-11** (branch `master`).
    - Unified event-driven loop for both UGVs and active multi-altitude UAVs (`fixed_sweep` remains the UAV baseline), with altitude-dependent RGB resolution (`rgb_resolution_cells`: `1` at ≤3 m, `2` at 6 m) and finest-resolution pooling/comm upgrades.
    - 4 composable plug-ins (`{"type", "params"}` in JSON with top-level defaults and per-variant overrides; legacy shared-map policies remain intact):
      - `src/phdsim/decision/sampler/`: `regular_grid`, `local_plus_random`, `coarse_to_fine` (all support optional `altitudes_m` for UAVs)
-     - `src/phdsim/decision/estimator/`: `entropy`, `voi_table`, `online_voi` (zero-ground-truth per-agent Empirical-Bayes online VoI from black-box fusion shifts, class-count-invariant `max_rgb_confidence` + `confidence_bins`), `aerial_uncertainty`
-     - `src/phdsim/decision/planner/`: `greedy`, `receding_horizon_beam` (plus `fixed_sweep` for UAVs; unified 3D X500 / 2D ground `transition_cost`)
-     - `src/phdsim/decision/comm/`: `broadcast_all`, `selective` with 3-way `fusion_mode` switch (`features_at_base`, `predictions_at_base`, `edge_fusion`)
-     - `src/phdsim/decision/propagation/`: `none`, `naive` (ungated ablation), `gated` (3-gate source/target/consistency + anchor-seeded 4-connected BFS, zero single-linkage chaining)
-   - Verified with 44 Python unit tests + 4 SCOUT Studio JS tests (`scout-replay-v1` frames include `messages`).
+      - `src/phdsim/decision/estimator/`: `entropy`, `voi_table`, `online_voi` (zero-ground-truth per-agent Empirical-Bayes online VoI from black-box fusion shifts, class-count-invariant `max_rgb_confidence` + `confidence_bins`), `propagated` (domain-agnostic wrapper coupling any base estimator with `CrossModalPropagator.expected_influence`), `aerial_uncertainty`
+      - `src/phdsim/decision/planner/`: `greedy`, `receding_horizon_beam` (plus `fixed_sweep` for UAVs; unified 3D X500 / 2D ground `transition_cost`)
+      - `src/phdsim/decision/comm/`: `broadcast_all`, `selective` with 3-way `fusion_mode` switch (`features_at_base`, `predictions_at_base`, `edge_fusion`)
+      - `src/phdsim/decision/propagation/`: `none`, `naive` (ungated ablation), `gated` (3-gate source/target/consistency + anchor-seeded 4-connected BFS + `expected_influence` lookahead, zero single-linkage chaining)
+   - Verified with 49 Python unit tests + 4 SCOUT Studio JS tests (`scout-replay-v1` frames include `messages`).
 5. **Frozen visualizer:** `apps/scout-studio/` for `scout-replay-v1` replays.
 
 ## Latest verified pilot results
@@ -73,6 +73,14 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 - **`default` profile (`24×18`, 30 seeds, `configs/scout/bench_online_voi.json`):** `rgb_only` **73.01%**; offline `voi_table` **80.78%** (`4.50` visits, `15.08` E); cold-start `online_voi` (`expected_acc_gain` + P2P) **82.31%** (`9.80` visits, `27.01` E); cold-start `online_voi` (`entropy_drop` + P2P) **82.98%** (`9.80` visits, `28.20` E); `entropy` **83.19%** (`10.67` visits, `29.41` E).
 - **Illumination domain shift (`48×36` tight budget, `fit`/`cal` at `1.0` → `test` at `0.70`, 10 seeds, `configs/scout/bench_online_voi_illum.json`):** `rgb_only` **53.28%**; `entropy` **55.39%** (`+2.11 pp`); stale offline `voi_table` **56.48%** (`+3.20 pp`); cold-start `online_voi` (**0 `cal` seeds**) **56.77%** (`+3.49 pp`, #1 across all variants).
 
+### Propagator-coupled acquisition (`PropagatedValueEstimator`) pilot — `selective` + `edge_fusion` + `gated` anchor-BFS `4 m` + P2P
+- **Fast aerial overview (`48×36`, UAV `6 m` / 36-tick sweep, rover budget `18.0`, 10 seeds, `configs/scout/bench_propagated_est_overview.json`):** When UAVs expose competing patches across the map, `prop(voi_table)` improves monotonically over `λ=0` on both planners:
+  - `greedy`: `voi_table` **76.45%** → `prop(voi_table, λ=0.25)` **76.59%** → `prop(voi_table, λ=0.50)` **76.89%** (`+0.44 pp`).
+  - `receding_horizon_beam(H=2)`: `voi_table` **76.67%** → `prop(voi_table, λ=0.50)` **77.12%** (`+0.45 pp`, #1 overall, beating `entropy` `76.81%` with `10.2` vs `12.1` visits).
+- **Slow low-altitude UAV frontier (`48×36`, UAV `3 m` / 122-tick sweep, rover budget `25.0`, 10 seeds, `configs/scout/bench_propagated_est_large.json`):** `prop(voi_table, λ=0.50) + beam(H=2)` beats `voi_table + beam(H=2)` by **+0.62 pp** (`82.65%` vs `82.03%`, `8W/0T/2L`). On `greedy`, unbounded halo boosts low-direct-VoI border tiles past `min_site_gain=0.5` (`83.22%` → `82.38%`), increasing false-alias propagation; adding a direct-gain floor (`0.5`) removes the regression (`83.16%`).
+- **Tight-budget `24×18` (`rover_energy_budget=8.0`, 30 seeds, `configs/scout/bench_propagated_est_24x18.json`):** `prop(voi_table, λ=0.25)` improves modestly (`80.17%` → `80.39%`, `3W/26T/1L`, small map leaves few simultaneous candidates).
+- **Key finding — resolvability coupling:** Coupling propagation with `entropy` or cold-start `online_voi` degrades accuracy (`-0.55` to `-1.02 pp`) because large unresolvable or visually aliased patches act as false attractors; cross-modal resolvability filtering (`voi_table`) is required before amplifying patch reach.
+
 ### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
 - `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
 - `v2_uav_greedy` (active 6 m `res=2` / 2 m `res=1`): **79.47%**, UAV E `100.40`, Rov E `18.30`, `1726.8` cells.
@@ -80,8 +88,9 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 
 ## Next research stage (designed, not yet implemented)
 
-1. **General propagator-coupled acquisition (`influence` / kernel leverage):**
-   - Expose a domain-agnostic `expected_influence` hook on the propagator / similarity kernel so any estimator (`voi_table`, `online_voi`, `entropy`) can optionally account for downstream propagation impact without hardcoding RGB/spatial heuristics inside the estimator.
-2. **Classifier diversity & multi-domain stress tests:**
-   - Validate the full decentralized stack (`online_voi` + `gated` propagation + `selective` `edge_fusion`) with a second black-box `SemanticEstimator` plug-in (e.g., neural/MLP or `TerrainClassifier`) to confirm true model-agnosticism.
+1. **Classifier diversity & multi-domain stress tests:**
+   - Validate the full decentralized stack (`voi_table` / `online_voi` / `propagated` + `gated` propagation + `selective` `edge_fusion`) with a second black-box `SemanticEstimator` plug-in (e.g., neural/MLP or `TerrainClassifier`) to confirm true model-agnosticism.
+2. **Warm-up / reliability-gated `prop(online_voi)`:**
+   - Only enable halo amplification (`λ > 0`) on `online_voi` once an agent has collected enough online fusion observations to separate resolvable from unresolvable confusions, avoiding early false-attractor traps without needing offline `cal` seeds.
+
 

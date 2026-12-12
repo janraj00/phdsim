@@ -481,14 +481,15 @@ def _policy_decentralized(grid, plot, model, fleet, params, capture_task):
     propagation_spec = params.get("_propagation_spec", DEFAULT_PROPAGATION_SPEC)
 
     sampler = build_sampler(sampler_spec.type, sampler_spec.params, footprint_wh=fleet.rover_footprint)
+    propagator = build_propagator(propagation_spec.type, propagation_spec.params)
     estimator = build_estimator(
         estimator_spec.type,
         estimator_spec.params,
         gain_estimator=params.get("_gain_estimator"),
+        propagator=propagator,
     )
     planner = build_planner(planner_spec.type, planner_spec.params)
     comm = build_comm(comm_spec.type, comm_spec.params)
-    propagator = build_propagator(propagation_spec.type, propagation_spec.params)
 
     uav_sampler = None
     uav_estimator = None
@@ -625,8 +626,31 @@ def run_variant_seed(
     return replay, run_summary
 
 
+def _unwrap_propagated_spec(spec: ComponentSpec) -> ComponentSpec:
+    if spec.type != "propagated":
+        return spec
+    base_raw = spec.params.get("base", {"type": "voi_table", "params": {}})
+    if isinstance(base_raw, dict):
+        return ComponentSpec(str(base_raw.get("type", "voi_table")), dict(base_raw.get("params", {})))
+    return spec
+
+
 def _needs_offline_voi(spec: ComponentSpec) -> bool:
-    return spec.type == "voi_table" or (spec.type == "online_voi" and bool(spec.params.get("use_offline_prior", False)))
+    inner = _unwrap_propagated_spec(spec)
+    return inner.type == "voi_table" or (
+        inner.type == "online_voi" and bool(inner.params.get("use_offline_prior", False))
+    )
+
+
+def _voi_params(spec: ComponentSpec) -> dict[str, Any]:
+    return _unwrap_propagated_spec(spec).params
+
+
+def _estimator_display_name(spec: ComponentSpec) -> str:
+    if spec.type != "propagated":
+        return spec.type
+    inner = _unwrap_propagated_spec(spec)
+    return f"prop({inner.type})"
 
 
 def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
@@ -712,7 +736,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 policy_context[f"_{key}_spec"] = spec
             resolved_components = {
                 "sampler": comp["sampler"].type,
-                "estimator": comp["estimator"].type,
+                "estimator": _estimator_display_name(comp["estimator"]),
                 "planner": comp["planner"].type,
                 "comm": comp["comm"].type,
                 "fusion_mode": comp["comm"].params.get("fusion_mode", "features_at_base"),
@@ -720,9 +744,9 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 "propagation": comp["propagation"].type,
             }
             if _needs_offline_voi(comp["estimator"]):
-                policy_context["_gain_estimator"] = get_voi(clf_spec, model, comp["estimator"].params)
+                policy_context["_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["estimator"]))
             if comp["uav_planner"].type != "fixed_sweep" and _needs_offline_voi(comp["uav_estimator"]):
-                policy_context["_uav_gain_estimator"] = get_voi(clf_spec, model, comp["uav_estimator"].params)
+                policy_context["_uav_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["uav_estimator"]))
 
         per_seed: list[dict] = []
         variant_dir = output_dir / variant.name

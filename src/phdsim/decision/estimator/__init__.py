@@ -9,11 +9,13 @@ from phdsim.decision.acquisition.semantic_voi import CrossModalGainEstimator
 from phdsim.decision.estimator.aerial import AerialUncertaintyEstimator
 from phdsim.decision.estimator.entropy import EntropyEstimator
 from phdsim.decision.estimator.online_voi import ONLINE_VOI_SIGNALS, OnlineVoIEstimator
+from phdsim.decision.estimator.propagated import PropagatedValueEstimator
 from phdsim.decision.estimator.protocol import CandidateEstimator
 from phdsim.decision.estimator.voi import VoITableEstimator
+from phdsim.decision.propagation import CrossModalPropagator, NonePropagator
 
 
-ESTIMATOR_TYPES: tuple[str, ...] = ("entropy", "voi_table", "online_voi", "aerial_uncertainty")
+ESTIMATOR_TYPES: tuple[str, ...] = ("entropy", "voi_table", "online_voi", "propagated", "aerial_uncertainty")
 
 _ONLINE_VOI_ALLOWED = {
     "signal",
@@ -29,6 +31,24 @@ _ONLINE_VOI_ALLOWED = {
     "prob_bins",
     "offline_prior_strength",
 }
+
+
+def _parse_propagated_base(params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    base_raw = params.get("base", {"type": "voi_table", "params": {}})
+    if not isinstance(base_raw, dict):
+        raise ValueError("propagated.base must be a JSON object with 'type' and optional 'params'")
+    unknown_keys = set(base_raw) - {"type", "params"}
+    if unknown_keys:
+        raise ValueError(f"propagated.base has unknown keys: {sorted(unknown_keys)}")
+    base_type = base_raw.get("type")
+    if not isinstance(base_type, str) or not base_type:
+        raise ValueError("propagated.base.type must be a nonempty string")
+    if base_type in {"propagated", "aerial_uncertainty"}:
+        raise ValueError(f"propagated.base.type cannot be {base_type!r}")
+    base_params = base_raw.get("params", {})
+    if not isinstance(base_params, dict):
+        raise ValueError("propagated.base.params must be a JSON object")
+    return base_type, base_params
 
 
 def validate_estimator_params(estimator_type: str, params: dict[str, Any]) -> None:
@@ -72,6 +92,15 @@ def validate_estimator_params(estimator_type: str, params: dict[str, Any]) -> No
             share_peer_feedback=params.get("share_peer_feedback", False),
         )
         return
+    if estimator_type == "propagated":
+        unknown = set(params) - {"base", "influence_weight"}
+        if unknown:
+            raise ValueError(f"unknown propagated estimator parameters: {sorted(unknown)}")
+        base_type, base_params = _parse_propagated_base(params)
+        validate_estimator_params(base_type, base_params)
+        weight = params.get("influence_weight", 0.5)
+        PropagatedValueEstimator(EntropyEstimator(), NonePropagator(), influence_weight=weight)
+        return
     if estimator_type == "aerial_uncertainty":
         unknown = set(params) - {"min_fused_entropy", "min_altitude_m", "skip_rover_covered"}
         if unknown:
@@ -90,6 +119,7 @@ def build_estimator(
     params: dict[str, Any],
     *,
     gain_estimator: CrossModalGainEstimator | None = None,
+    propagator: CrossModalPropagator | None = None,
 ) -> CandidateEstimator:
     validate_estimator_params(estimator_type, params)
     if estimator_type == "entropy":
@@ -115,6 +145,15 @@ def build_estimator(
             forgetting_factor=params.get("forgetting_factor", 1.0),
             share_peer_feedback=params.get("share_peer_feedback", False),
         )
+    if estimator_type == "propagated":
+        base_type, base_params = _parse_propagated_base(params)
+        base_est = build_estimator(base_type, base_params, gain_estimator=gain_estimator)
+        active_prop = propagator if propagator is not None else NonePropagator()
+        return PropagatedValueEstimator(
+            base_est,
+            active_prop,
+            influence_weight=float(params.get("influence_weight", 0.5)),
+        )
     if estimator_type == "aerial_uncertainty":
         return AerialUncertaintyEstimator(
             min_fused_entropy=float(params.get("min_fused_entropy", 0.45)),
@@ -131,6 +170,7 @@ __all__ = [
     "EntropyEstimator",
     "ONLINE_VOI_SIGNALS",
     "OnlineVoIEstimator",
+    "PropagatedValueEstimator",
     "VoITableEstimator",
     "build_estimator",
     "validate_estimator_params",

@@ -1,0 +1,150 @@
+{
+  "name": "bench-propagated-est-overview-48x36",
+  "description": "Fast aerial overview (alt=6m, 36-tick UAV sweep) on 48x36 terrain with tight rover budget (18.0/rover) where rovers choose across multiple competing patches simultaneously.",
+  "terrain": {
+    "profile": "default",
+    "width": 48,
+    "height": 36,
+    "cell_size_m": 0.5,
+    "patches_per_class": 6,
+    "shade_box": [4, 4, 12, 10]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 10},
+    "cal": {"start": 101, "count": 10},
+    "test": {"start": 2001, "count": 10}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 6.0,
+    "drone_energy_budget": 150.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 18.0,
+    "rover_footprint": [5, 5]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "propagation": {
+    "type": "gated",
+    "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB (6 m)",
+      "policy": "rgb_only"
+    },
+    {
+      "name": "voi_greedy",
+      "label": "VoI · greedy (λ=0)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}}
+    },
+    {
+      "name": "voi_prop025_greedy",
+      "label": "Prop(VoI, λ=0.25) · greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {
+        "type": "propagated",
+        "params": {
+          "base": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+          "influence_weight": 0.25
+        }
+      }
+    },
+    {
+      "name": "voi_prop050_greedy",
+      "label": "Prop(VoI, λ=0.50) · greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {
+        "type": "propagated",
+        "params": {
+          "base": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+          "influence_weight": 0.5
+        }
+      }
+    },
+    {
+      "name": "voi_beam",
+      "label": "VoI · beam(H=2) (λ=0)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+      "planner": {"type": "receding_horizon_beam", "params": {"horizon": 2, "beam_width": 4, "min_site_gain": 0.5}}
+    },
+    {
+      "name": "voi_prop050_beam",
+      "label": "Prop(VoI, λ=0.50) · beam(H=2)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {
+        "type": "propagated",
+        "params": {
+          "base": {"type": "voi_table", "params": {"prob_bins": 8, "prior_strength": 5.0}},
+          "influence_weight": 0.5
+        }
+      },
+      "planner": {"type": "receding_horizon_beam", "params": {"horizon": 2, "beam_width": 4, "min_site_gain": 0.5}}
+    },
+    {
+      "name": "onl_greedy",
+      "label": "OnlineVoI · greedy (λ=0)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}}
+    },
+    {
+      "name": "onl_prop050_greedy",
+      "label": "Prop(OnlineVoI, λ=0.50) · greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {
+        "type": "propagated",
+        "params": {
+          "base": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+          "influence_weight": 0.5
+        }
+      }
+    },
+    {
+      "name": "ent_greedy",
+      "label": "Entropia · greedy (λ=0)",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}}
+    },
+    {
+      "name": "ent_prop050_greedy",
+      "label": "Prop(Entropia, λ=0.50) · greedy",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {
+        "type": "propagated",
+        "params": {
+          "base": {"type": "entropy", "params": {"min_rgb_entropy": 0.6}},
+          "influence_weight": 0.5
+        }
+      },
+      "planner": {"type": "greedy", "params": {"min_site_gain": 0.0}}
+    }
+  ]
+}

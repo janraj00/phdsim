@@ -382,6 +382,7 @@ def run_decentralized_mission(
             rover_covered_cells=rover_cov,
             propagated_cells=belief.propagated_cells(),
             agent_id=agent_id,
+            rgb_features=belief.rgb_features(),
         )
 
     sent_messages = 0

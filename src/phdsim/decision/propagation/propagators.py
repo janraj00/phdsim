@@ -8,7 +8,7 @@ from math import exp, isfinite, sqrt
 
 from phdsim.belief.semantic_terrain import Grid, Prediction
 from phdsim.decision.acquisition.semantic import cell_uncertainty
-from phdsim.decision.types import ReferenceAnchor
+from phdsim.decision.types import AgentMapState, ReferenceAnchor
 
 
 def _rgb_dist(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -17,6 +17,38 @@ def _rgb_dist(a: tuple[float, float, float], b: tuple[float, float, float]) -> f
 
 def _spatial_dist_m(a: tuple[int, int], b: tuple[int, int], cell_size_m: float) -> float:
     return sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) * cell_size_m
+
+
+def _cluster_seed_prototypes(
+    seed_indices: list[int],
+    rgb_features: tuple[tuple[float, float, float] | None, ...],
+    cluster_radius: float = 0.04,
+) -> list[tuple[tuple[float, float, float], list[int]]]:
+    """Group visually similar seed cells inside one candidate footprint into compact RGB prototypes."""
+    clusters: list[list[int]] = []
+    sums: list[list[float]] = []
+    for idx in seed_indices:
+        vec = rgb_features[idx]
+        if vec is None:
+            continue
+        placed = False
+        for ci, members in enumerate(clusters):
+            k = len(members)
+            mean_rgb = (sums[ci][0] / k, sums[ci][1] / k, sums[ci][2] / k)
+            if _rgb_dist(vec, mean_rgb) <= cluster_radius:
+                members.append(idx)
+                sums[ci][0] += vec[0]
+                sums[ci][1] += vec[1]
+                sums[ci][2] += vec[2]
+                placed = True
+                break
+        if not placed:
+            clusters.append([idx])
+            sums.append([vec[0], vec[1], vec[2]])
+    return [
+        ((sums[ci][0] / len(members), sums[ci][1] / len(members), sums[ci][2] / len(members)), members)
+        for ci, members in enumerate(clusters)
+    ]
 
 
 class NonePropagator:
@@ -49,6 +81,14 @@ class NonePropagator:
     ) -> tuple[tuple[Prediction | None, ...], frozenset[int], dict[str, int]]:
         del classes, grid, rgb_features, rgb_preds, lidar_preds, anchors
         return fused_preds, frozenset(), {"propagated_cells": 0, "blocked_consistency": 0}
+
+    def expected_influence(
+        self,
+        seed_indices: Iterable[int],
+        state: AgentMapState,
+    ) -> dict[int, float]:
+        del seed_indices, state
+        return {}
 
 
 class NaivePropagator:
@@ -163,6 +203,45 @@ class NaivePropagator:
             "propagated_cells": len(propagated),
             "blocked_consistency": 0,
         }
+
+    def expected_influence(
+        self,
+        seed_indices: Iterable[int],
+        state: AgentMapState,
+    ) -> dict[int, float]:
+        rgb_features = state.rgb_features
+        if not rgb_features:
+            return {}
+        seed_set = set(seed_indices)
+        valid_seeds = [idx for idx in seed_set if rgb_features[idx] is not None and state.lidar[idx] is None]
+        if not valid_seeds:
+            return {}
+        prototypes = _cluster_seed_prototypes(valid_seeds, rgb_features)
+        if not prototypes:
+            return {}
+
+        inv_2sig2 = 0.5 / (self.rgb_sigma ** 2)
+        influence: dict[int, float] = {}
+        for idx, vec in enumerate(rgb_features):
+            if (
+                vec is None
+                or idx in seed_set
+                or state.lidar[idx] is not None
+                or idx in state.blocked_cells
+                or idx in state.propagated_cells
+                or state.rgb[idx] is None
+            ):
+                continue
+            best = 0.0
+            for proto_rgb, _ in prototypes:
+                d = _rgb_dist(vec, proto_rgb)
+                if d <= self.rgb_radius:
+                    w = self.blend_alpha * exp(-(d * d) * inv_2sig2)
+                    if w > best:
+                        best = w
+            if best > 0.0:
+                influence[idx] = best
+        return influence
 
 
 class GatedPropagator:
@@ -414,4 +493,122 @@ class GatedPropagator:
             "propagated_cells": len(propagated),
             "blocked_consistency": blocked_consistency,
         }
+
+    def expected_influence(
+        self,
+        seed_indices: Iterable[int],
+        state: AgentMapState,
+    ) -> dict[int, float]:
+        """Estimate downstream propagation weights w_j in (0, 1] strictly from local map state."""
+        rgb_features = state.rgb_features
+        if not rgb_features:
+            return {}
+        seed_set = set(seed_indices)
+        valid_seeds = [
+            idx
+            for idx in seed_set
+            if rgb_features[idx] is not None
+            and state.lidar[idx] is None
+            and idx not in state.blocked_cells
+            and idx not in state.propagated_cells
+        ]
+        if len(valid_seeds) < self.min_anchors:
+            return {}
+
+        prototypes = [
+            (proto_rgb, members)
+            for proto_rgb, members in _cluster_seed_prototypes(valid_seeds, rgb_features)
+            if len(members) >= self.min_anchors
+        ]
+        if not prototypes:
+            return {}
+
+        grid = state.grid
+        w, h = grid.width, grid.height
+        inv_2rgb2 = 0.5 / (self.rgb_sigma ** 2)
+        inv_2sp2 = None if self.spatial_sigma_m is None else 0.5 / (self.spatial_sigma_m ** 2)
+        max_sp_sq = (
+            None
+            if self.max_spatial_radius_m is None
+            else (self.max_spatial_radius_m / grid.cell_size_m) ** 2
+        )
+        blocked = state.blocked_cells
+        propagated = state.propagated_cells
+        influence: dict[int, float] = {}
+
+        if self.connected_only:
+            for proto_rgb, members in prototypes:
+                seen = set(members)
+                queue = deque((m, m % w, m // w) for m in members)
+                while queue:
+                    cur, ox, oy = queue.popleft()
+                    cx, cy = cur % w, cur // w
+                    for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                        if not (0 <= nx < w and 0 <= ny < h):
+                            continue
+                        nxt = ny * w + nx
+                        if nxt in seen:
+                            continue
+                        nxt_rgb = rgb_features[nxt]
+                        if nxt_rgb is None:
+                            continue
+                        d_rgb = _rgb_dist(nxt_rgb, proto_rgb)
+                        if d_rgb > self.edge_rgb_radius:
+                            continue
+                        dx = nx - ox
+                        dy = ny - oy
+                        if max_sp_sq is not None and (dx * dx + dy * dy) > max_sp_sq:
+                            continue
+                        seen.add(nxt)
+                        queue.append((nxt, ox, oy))
+                        if (
+                            nxt in seed_set
+                            or state.lidar[nxt] is not None
+                            or nxt in blocked
+                            or nxt in propagated
+                            or d_rgb > self.rgb_radius
+                        ):
+                            continue
+                        base_pred = state.rgb[nxt]
+                        if base_pred is None or cell_uncertainty(base_pred) < self.min_target_entropy:
+                            continue
+                        weight = self.blend_alpha * exp(-(d_rgb * d_rgb) * inv_2rgb2)
+                        if inv_2sp2 is not None:
+                            d_sp = sqrt(dx * dx + dy * dy) * grid.cell_size_m
+                            weight *= exp(-(d_sp * d_sp) * inv_2sp2)
+                        if weight > influence.get(nxt, 0.0):
+                            influence[nxt] = weight
+        else:
+            for idx, vec in enumerate(rgb_features):
+                if (
+                    vec is None
+                    or idx in seed_set
+                    or state.lidar[idx] is not None
+                    or idx in blocked
+                    or idx in propagated
+                ):
+                    continue
+                base_pred = state.rgb[idx]
+                if base_pred is None or cell_uncertainty(base_pred) < self.min_target_entropy:
+                    continue
+                xy = (idx % w, idx // w)
+                best = 0.0
+                for proto_rgb, members in prototypes:
+                    d_rgb = _rgb_dist(vec, proto_rgb)
+                    if d_rgb > self.rgb_radius:
+                        continue
+                    if max_sp_sq is not None or inv_2sp2 is not None:
+                        min_d2 = min((xy[0] - (m % w)) ** 2 + (xy[1] - (m // w)) ** 2 for m in members)
+                        if max_sp_sq is not None and min_d2 > max_sp_sq:
+                            continue
+                    weight = self.blend_alpha * exp(-(d_rgb * d_rgb) * inv_2rgb2)
+                    if inv_2sp2 is not None:
+                        d_sp = sqrt(min_d2) * grid.cell_size_m
+                        weight *= exp(-(d_sp * d_sp) * inv_2sp2)
+                    if weight > best:
+                        best = weight
+                if best > 0.0:
+                    influence[idx] = best
+
+        return influence
 
