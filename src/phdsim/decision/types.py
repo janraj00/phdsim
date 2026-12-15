@@ -37,6 +37,7 @@ class ScoredCandidate:
     score: float
     cell_scores: dict[int, float]
     uncertainty: float = 0.0
+    cell_coverage: dict[int, float] | None = None
 
 
 @dataclass(frozen=True)

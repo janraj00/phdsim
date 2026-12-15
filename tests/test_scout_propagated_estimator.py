@@ -153,19 +153,40 @@ class PropagatedEstimatorTests(unittest.TestCase):
             self.assertEqual(s_none.cell_scores, direct.cell_scores)
 
     def test_wraps_online_voi_and_forwards_feedback_interface(self):
-        online = OnlineVoIEstimator(share_peer_feedback=True)
-        est = PropagatedValueEstimator(online, GatedPropagator(), influence_weight=0.4)
-        self.assertTrue(est.share_peer_feedback)
+        _, _, state, cand_a, cand_b = _make_two_patch_state()
+        online = OnlineVoIEstimator(share_peer_feedback=True, prior_strength=8.0)
+        prop = GatedPropagator(connected_only=True, min_anchors=2, blend_alpha=0.85)
+        est_gated = PropagatedValueEstimator(online, prop, influence_weight=0.5, reliability_gate=True)
+        est_ungated = PropagatedValueEstimator(online, prop, influence_weight=0.5, reliability_gate=False)
+        self.assertTrue(est_gated.share_peer_feedback)
 
+        # Before any fusion observations, cold-start reliability for (exposed_soil, rock) is 0.0:
+        # reliability_gate=True must NOT amplify halo, while reliability_gate=False does.
+        direct_b = online.score_candidate(cand_b, state)
+        cold_gated = est_gated.score_candidate(cand_b, state)
+        cold_ungated = est_ungated.score_candidate(cand_b, state)
+        self.assertAlmostEqual(cold_gated.score, direct_b.score, places=9)
+        self.assertGreater(cold_ungated.score, direct_b.score)
+
+        # After observing 8 resolvable fusion cells for (exposed_soil, rock), reliability = 8 / (8 + 8) = 0.5.
         rgb = Prediction("exposed_soil", (0.52, 0.46, 0.02), ("r",))
         fused = Prediction("rock", (0.02, 0.96, 0.02), ("r", "l"))
-        updated = est.observe_fusion("rover-1", [(rgb, fused)] * 5)
-        self.assertEqual(updated, 5)
-        self.assertEqual(online.update_count("rover-1"), 5)
+        updated = est_gated.observe_fusion("rover-1", [(rgb, fused)] * 8)
+        self.assertEqual(updated, 8)
+        self.assertEqual(online.update_count("rover-1"), 8)
+        self.assertAlmostEqual(online.cell_reliability("rover-1", rgb), 0.5, places=9)
 
-    def test_beam_planner_avoids_double_counting_overlapping_halo_cells(self):
+        # Untested pair (exposed_soil, low_vegetation) still has reliability 0.0.
+        untested_rgb = Prediction("exposed_soil", (0.52, 0.02, 0.46), ("r",))
+        self.assertEqual(online.cell_reliability("rover-1", untested_rgb), 0.0)
+
+        warm_gated = est_gated.score_candidate(cand_b, state)
+        warm_direct = online.score_candidate(cand_b, state)
+        self.assertGreater(warm_gated.score, warm_direct.score)
+
+    def test_beam_planner_uses_exact_probabilistic_submodular_coverage(self):
         grid, _, state, cand_a, cand_b = _make_two_patch_state()
-        # Add a second candidate inside the SAME large right patch (cand_b2), right next to cand_b.
+        # Add a second candidate inside the SAME large right patch (cand_b2).
         cells_b2 = tuple((x, y) for y in (3, 4) for x in (8, 9))
         cand_b2 = CandidateSite(
             site=CaptureSite(xy=(8, 3), footprint=(8, 3, 2, 2)),
@@ -180,10 +201,24 @@ class PropagatedEstimatorTests(unittest.TestCase):
         # Individually, cand_b and cand_b2 both outscore cand_a because both sit in the 48-cell patch.
         self.assertGreater(scored[1].score, scored[0].score)
         self.assertGreater(scored[2].score, scored[0].score)
+        self.assertIsNotNone(scored[1].cell_coverage)
 
-        # With beam horizon=2 starting at (4, 1), step 1 picks cand_b (covering the entire right patch halo).
-        # On step 2, cand_b2 has marginal gain 0 because its cells are already inside cand_b's cell_scores,
-        # whereas cand_a (left patch) still has fresh uncovered cells.
+        # Verify exact probabilistic coverage: direct cells have alpha=1.0, halo cells have alpha = lambda * w < 1.0.
+        for idx in cand_b.cell_indices:
+            self.assertEqual(scored[1].cell_coverage[idx], 1.0)
+        halo_idx = next(idx for idx in scored[1].cell_coverage if idx not in cand_b.cell_indices)
+        alpha_1 = scored[1].cell_coverage[halo_idx]
+        self.assertAlmostEqual(alpha_1, 0.5 * 0.85, places=6)
+
+        # After step 1 visits cand_b, exact residual on halo cell is (1 - alpha_1), so step 2 visiting cand_b2
+        # gets strictly discounted marginal gain < cand_b2.score (diminishing returns), while cand_a is untouched.
+        residual = {idx: 1.0 - a for idx, a in scored[1].cell_coverage.items()}
+        marginal_b2 = sum(residual.get(k, 1.0) * v for k, v in scored[2].cell_scores.items())
+        marginal_a = sum(residual.get(k, 1.0) * v for k, v in scored[0].cell_scores.items())
+        self.assertLess(marginal_b2, scored[2].score)
+        self.assertAlmostEqual(marginal_a, scored[0].score, places=9)
+
+        # Verify RecedingHorizonBeamPlanner runs cleanly with probabilistic residual.
         planner = RecedingHorizonBeamPlanner(horizon=2, beam_width=4, min_site_gain=0.1, objective="total")
         robot = SweepRobot(
             agent_id="rover-1",
@@ -198,11 +233,6 @@ class PropagatedEstimatorTests(unittest.TestCase):
         picked = planner.select(tick=0, rover=rover, scored=scored, state=state)
         self.assertIsNotNone(picked)
         self.assertEqual(picked.site.xy, cand_b.site.xy)
-        covered = set(scored[1].cell_scores)
-        marginal_b2 = sum(v for k, v in scored[2].cell_scores.items() if k not in covered)
-        marginal_a = sum(v for k, v in scored[0].cell_scores.items() if k not in covered)
-        self.assertEqual(marginal_b2, 0.0)
-        self.assertGreater(marginal_a, 0.0)
 
     def test_validation_and_end_to_end_benchmark_smoke(self):
         self.assertIn("propagated", plugin_catalog()["estimators"])

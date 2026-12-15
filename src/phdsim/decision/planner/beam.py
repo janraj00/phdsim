@@ -25,7 +25,7 @@ class _BeamNode:
     tick: int
     energy_reserved: float
     energy_spent: float
-    covered: frozenset[int]
+    residual: dict[int, float]
     total_gain: float
     used: frozenset[int]
     first_assignment: PlannedAssignment | None
@@ -84,7 +84,7 @@ class RecedingHorizonBeamPlanner:
             tick=tick,
             energy_reserved=rover.energy_reserved,
             energy_spent=0.0,
-            covered=frozenset(),
+            residual={},
             total_gain=0.0,
             used=frozenset(),
             first_assignment=None,
@@ -100,9 +100,10 @@ class RecedingHorizonBeamPlanner:
                 for idx, item in enumerate(viable):
                     if idx in node.used:
                         continue
-                    if node.covered:
+                    if node.residual:
                         marginal = sum(
-                            val for cell_idx, val in item.cell_scores.items() if cell_idx not in node.covered
+                            node.residual.get(cell_idx, 1.0) * val
+                            for cell_idx, val in item.cell_scores.items()
                         )
                     else:
                         marginal = item.score
@@ -146,13 +147,28 @@ class RecedingHorizonBeamPlanner:
                     else:
                         first = node.first_assignment
 
+                    if depth < self.horizon:
+                        child_residual = dict(node.residual)
+                        for cell_idx in cand.cell_indices:
+                            child_residual[cell_idx] = 0.0
+                        if item.cell_coverage is not None:
+                            for cell_idx, alpha in item.cell_coverage.items():
+                                if alpha >= 1.0:
+                                    child_residual[cell_idx] = 0.0
+                                elif alpha > 0.0:
+                                    prev = child_residual.get(cell_idx, 1.0)
+                                    if prev > 0.0:
+                                        child_residual[cell_idx] = prev * (1.0 - alpha)
+                    else:
+                        child_residual = node.residual
+
                     child = _BeamNode(
                         position=site.xy,
                         altitude_m=cand.standoff_m,
                         tick=finish,
                         energy_reserved=committed,
                         energy_spent=energy_spent,
-                        covered=node.covered.union(cand.cell_indices),
+                        residual=child_residual,
                         total_gain=total_gain,
                         used=node.used | {idx},
                         first_assignment=first,

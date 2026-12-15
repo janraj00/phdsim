@@ -74,12 +74,15 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 - **Illumination domain shift (`48×36` tight budget, `fit`/`cal` at `1.0` → `test` at `0.70`, 10 seeds, `configs/scout/bench_online_voi_illum.json`):** `rgb_only` **53.28%**; `entropy` **55.39%** (`+2.11 pp`); stale offline `voi_table` **56.48%** (`+3.20 pp`); cold-start `online_voi` (**0 `cal` seeds**) **56.77%** (`+3.49 pp`, #1 across all variants).
 
 ### Propagator-coupled acquisition (`PropagatedValueEstimator`) pilot — `selective` + `edge_fusion` + `gated` anchor-BFS `4 m` + P2P
-- **Fast aerial overview (`48×36`, UAV `6 m` / 36-tick sweep, rover budget `18.0`, 10 seeds, `configs/scout/bench_propagated_est_overview.json`):** When UAVs expose competing patches across the map, `prop(voi_table)` improves monotonically over `λ=0` on both planners:
-  - `greedy`: `voi_table` **76.45%** → `prop(voi_table, λ=0.25)` **76.59%** → `prop(voi_table, λ=0.50)` **76.89%** (`+0.44 pp`).
-  - `receding_horizon_beam(H=2)`: `voi_table` **76.67%** → `prop(voi_table, λ=0.50)` **77.12%** (`+0.45 pp`, #1 overall, beating `entropy` `76.81%` with `10.2` vs `12.1` visits).
-- **Slow low-altitude UAV frontier (`48×36`, UAV `3 m` / 122-tick sweep, rover budget `25.0`, 10 seeds, `configs/scout/bench_propagated_est_large.json`):** `prop(voi_table, λ=0.50) + beam(H=2)` beats `voi_table + beam(H=2)` by **+0.62 pp** (`82.65%` vs `82.03%`, `8W/0T/2L`). On `greedy`, unbounded halo boosts low-direct-VoI border tiles past `min_site_gain=0.5` (`83.22%` → `82.38%`), increasing false-alias propagation; adding a direct-gain floor (`0.5`) removes the regression (`83.16%`).
-- **Tight-budget `24×18` (`rover_energy_budget=8.0`, 30 seeds, `configs/scout/bench_propagated_est_24x18.json`):** `prop(voi_table, λ=0.25)` improves modestly (`80.17%` → `80.39%`, `3W/26T/1L`, small map leaves few simultaneous candidates).
-- **Key finding — resolvability coupling:** Coupling propagation with `entropy` or cold-start `online_voi` degrades accuracy (`-0.55` to `-1.02 pp`) because large unresolvable or visually aliased patches act as false attractors; cross-modal resolvability filtering (`voi_table`) is required before amplifying patch reach.
+- **Exact probabilistic submodular beam + Empirical-Bayes `reliability_gate` (`ρ = n/(n+s)` on cold-start `online_voi`):**
+  - **Fast aerial overview (`48×36`, UAV `6 m` / 36-tick sweep, rover budget `18.0`, 10 seeds, `configs/scout/bench_propagated_est_overview.json`):**
+    - `voi_table` + `beam(H=2)`: `76.67%` → **`prop(voi_table, λ=0.50)` + exact probabilistic submodular `beam(H=2)`**: **`77.35%`** (`+0.68 pp`, up from `77.12%` binary beam with fewer visits `10.10` vs `10.20`).
+    - Zero-`cal` `online_voi` + `greedy`: `76.68%` → ungated `prop(online_voi)` **dropped to `75.66%`** (`-1.02 pp`) → **Empirical-Bayes `reliability_gate=True` `prop(online_voi)` jumped to `77.50%`** (`+1.84 pp` over ungated, `+0.82 pp` over `λ=0`, **#1 overall with 0 `cal` seeds**).
+  - **Slow low-altitude UAV frontier (`48×36`, UAV `3 m` / 122-tick sweep, rover budget `25.0`, 10 seeds, `configs/scout/bench_propagated_est_large.json`):**
+    - `prop(voi_table, λ=0.50)` + exact submodular `beam(H=2)`: **`82.44%`** vs `voi_table + beam` `82.03%` (`+0.41 pp`).
+    - Zero-`cal` `online_voi` + `greedy`: `82.54%` → ungated `prop(online_voi)` `82.31%` → **`reliability_gate=True` `prop(online_voi)` `82.62%`** (`+0.31 pp` over ungated, beats `λ=0` and `entropy` `82.55%`).
+  - **Tight-budget `24×18` (`rover_energy_budget=8.0`, 30 seeds, `configs/scout/bench_propagated_est_24x18.json`):** `prop(voi_table, λ=0.25)` improves modestly (`80.17%` → `80.39%`, `3W/26T/1L`); tiny 20-tile map leaves few simultaneous candidates for `online_voi` (`80.25%` vs `79.41%`).
+  - **Key finding — resolvability coupling:** Coupling propagation with `entropy` (`-0.55` to `-0.90 pp`) or ungated cold-start `online_voi` (`-1.02 pp`) degrades accuracy because large unresolvable/aliased patches act as false attractors; gating halo amplification by Empirical-Bayes confusion-pair reliability `ρ = n / (n + s)` eliminates the cold-start trap without needing offline `cal` seeds.
 
 ### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
 - `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
@@ -90,7 +93,7 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 
 1. **Classifier diversity & multi-domain stress tests:**
    - Validate the full decentralized stack (`voi_table` / `online_voi` / `propagated` + `gated` propagation + `selective` `edge_fusion`) with a second black-box `SemanticEstimator` plug-in (e.g., neural/MLP or `TerrainClassifier`) to confirm true model-agnosticism.
-2. **Warm-up / reliability-gated `prop(online_voi)`:**
-   - Only enable halo amplification (`λ > 0`) on `online_voi` once an agent has collected enough online fusion observations to separate resolvable from unresolvable confusions, avoiding early false-attractor traps without needing offline `cal` seeds.
+2. **Fleet scalability & stronger SOTA planner baseline:**
+   - Parameterize arbitrary fleet sizes (`num_drones`, `num_rovers`) and optionally add an MCTS planner baseline for scalability and SOTA comparison tables.
 
 

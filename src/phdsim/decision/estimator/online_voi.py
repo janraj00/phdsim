@@ -191,6 +191,18 @@ class OnlineVoIEstimator:
             bin_mean += self.exploration_bonus / sqrt(b_cnt + 1.0)
         return bin_mean
 
+    def cell_reliability(self, agent_id: str, rgb_pred: Prediction | None) -> float:
+        """Empirical-Bayes posterior data weight n / (n + s) in [0, 1] for this confusion pair."""
+        if rgb_pred is None:
+            return 0.0
+        if self.use_offline_prior and self.offline_prior is not None:
+            return 1.0
+        if self.prior_strength <= 0.0:
+            return 1.0
+        pair_k, _ = _pair_and_bin_keys(rgb_pred, self.confidence_bins)
+        p_cnt = self._pair_cnt[agent_id].get(pair_k, 0.0)
+        return p_cnt / (p_cnt + self.prior_strength) if p_cnt > 0.0 else 0.0
+
     def score_candidate(self, candidate: CandidateSite, state: AgentMapState) -> ScoredCandidate:
         cell_scores: dict[int, float] = {}
         total = 0.0

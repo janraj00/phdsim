@@ -93,13 +93,19 @@ def validate_estimator_params(estimator_type: str, params: dict[str, Any]) -> No
         )
         return
     if estimator_type == "propagated":
-        unknown = set(params) - {"base", "influence_weight"}
+        unknown = set(params) - {"base", "influence_weight", "reliability_gate"}
         if unknown:
             raise ValueError(f"unknown propagated estimator parameters: {sorted(unknown)}")
         base_type, base_params = _parse_propagated_base(params)
         validate_estimator_params(base_type, base_params)
         weight = params.get("influence_weight", 0.5)
-        PropagatedValueEstimator(EntropyEstimator(), NonePropagator(), influence_weight=weight)
+        rel_gate = params.get("reliability_gate", True)
+        PropagatedValueEstimator(
+            EntropyEstimator(),
+            NonePropagator(),
+            influence_weight=weight,
+            reliability_gate=rel_gate,
+        )
         return
     if estimator_type == "aerial_uncertainty":
         unknown = set(params) - {"min_fused_entropy", "min_altitude_m", "skip_rover_covered"}
@@ -153,6 +159,7 @@ def build_estimator(
             base_est,
             active_prop,
             influence_weight=float(params.get("influence_weight", 0.5)),
+            reliability_gate=params.get("reliability_gate", True),
         )
     if estimator_type == "aerial_uncertainty":
         return AerialUncertaintyEstimator(
