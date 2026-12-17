@@ -62,7 +62,8 @@ docker compose run --rm scout-bench \
 | `src/phdsim/environments/semantic_terrain.py` | Seeded synthetic terrain generator and class profiles (`configs/scout/profiles/`). |
 | `src/phdsim/sensors/semantic_terrain.py` | Aerial RGB (with altitude-dependent resolution) and ground LiDAR observation models. |
 | `src/phdsim/belief/semantic_terrain.py` | `SemanticEstimator` black-box protocol, multimodal cell belief and factorized baseline. |
-| `src/phdsim/belief/semantic_gmm.py` | Plug-in `JointGMMClassifier` (diagonal EM GMM with exact RGB/LiDAR/fused marginalization). |
+| `src/phdsim/belief/semantic_gmm.py` | Plug-in `JointGMMClassifier` (generative diagonal EM GMM with exact RGB/LiDAR/fused marginalization). |
+| `src/phdsim/belief/semantic_mlp.py` | Plug-in `MultimodalMLPClassifier` (discriminative 3-head neural network trained with mini-batch Adam in pure Python). |
 | `src/phdsim/planning/` | Fixed aerial sweep (`coverage_sweep.py`) and X500 trajectory timing (`x500_trajectory.py`). |
 | `src/phdsim/decision/sampler/` | Bounded candidate site samplers (`regular_grid`, `local_plus_random`, `coarse_to_fine`). |
 | `src/phdsim/decision/estimator/` | Candidate value estimators (`entropy`, `voi_table`, `online_voi`, `propagated`, `aerial_uncertainty`) operating only on proposed sites. |

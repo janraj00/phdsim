@@ -12,6 +12,7 @@ from statistics import fmean
 from typing import Any
 
 from phdsim.belief.semantic_gmm import JointGMMClassifier
+from phdsim.belief.semantic_mlp import MultimodalMLPClassifier
 from phdsim.belief.semantic_terrain import (
     MODES,
     Capture,
@@ -85,9 +86,28 @@ def _fit_gmm(classes: tuple[str, ...], examples: list[tuple[str, CellFeatures]],
     )
 
 
+def _fit_mlp(classes: tuple[str, ...], examples: list[tuple[str, CellFeatures]], params: dict[str, Any]):
+    allowed = {"hidden_dim", "epochs", "batch_size", "lr", "l2", "max_train_samples", "seed"}
+    unknown = set(params) - allowed
+    if unknown:
+        raise ValueError(f"unknown mlp parameters: {sorted(unknown)}")
+    return MultimodalMLPClassifier.fit(
+        classes,
+        examples,
+        hidden_dim=params.get("hidden_dim", 16),
+        epochs=params.get("epochs", 25),
+        batch_size=params.get("batch_size", 64),
+        lr=params.get("lr", 0.03),
+        l2=params.get("l2", 1e-3),
+        max_train_samples=params.get("max_train_samples", 3000),
+        seed=params.get("seed", 0),
+    )
+
+
 CLASSIFIER_REGISTRY: dict[str, ClassifierFactory] = {
     "gaussian": _fit_gaussian,
     "gmm": _fit_gmm,
+    "mlp": _fit_mlp,
 }
 
 

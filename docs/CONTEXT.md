@@ -84,6 +84,13 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
   - **Tight-budget `24×18` (`rover_energy_budget=8.0`, 30 seeds, `configs/scout/bench_propagated_est_24x18.json`):** `prop(voi_table, λ=0.25)` improves modestly (`80.17%` → `80.39%`, `3W/26T/1L`); tiny 20-tile map leaves few simultaneous candidates for `online_voi` (`80.25%` vs `79.41%`).
   - **Key finding — resolvability coupling:** Coupling propagation with `entropy` (`-0.55` to `-0.90 pp`) or ungated cold-start `online_voi` (`-1.02 pp`) degrades accuracy because large unresolvable/aliased patches act as false attractors; gating halo amplification by Empirical-Bayes confusion-pair reliability `ρ = n / (n + s)` eliminates the cold-start trap without needing offline `cal` seeds.
 
+### Model-agnosticism stress test — discriminative `MultimodalMLPClassifier` (`mlp`, 16 hidden units, pure Python Adam)
+- **Tight-budget `48×36` (`3 m`, rover budget `25.0`, 10 seeds, `configs/scout/bench_mlp_propagation_48x36.json`, paired with `JointGMM`):**
+  - `rgb_only` **73.72%**; `voi_table` (`none`) **78.88%** (`+5.16 pp`, `13.1` visits); `voi_table` (`naive`) **68.81%** (**`-4.91 pp` collapse**); `voi_table` (`gated` + P2P) **82.12%** (**`+8.40 pp`**, `10.6` visits, `-19%` visits); `online_voi` (0 `cal`) + `gated` P2P **80.58%** (`12.0` visits); **`prop(online_voi, reliability_gate=True)` (0 `cal`) `81.40%`** (**`+0.82 pp`** over `online_voi`, beats `entropy + gated` `81.16%` with fewer visits `11.7` vs `12.6`).
+- **Fast overview `48×36` (`6 m`, rover budget `18.0`, 10 seeds, `configs/scout/bench_mlp_overview_48x36.json`):**
+  - `rgb_only` **69.76%**; `voi_table` (`none`) **72.14%** (`+2.38 pp`, `9.6` visits); `voi_table` (`naive`) **61.12%** (**`-8.63 pp` collapse**); `voi_table` (`gated` + P2P) **75.74%** (`+5.98 pp`, `7.9` visits); `prop(voi_table) + beam` **76.02%** (`+6.26 pp`, `8.5` visits); zero-`cal` `online_voi + gated` **76.18%** (`+6.42 pp`).
+- **Key finding:** All core effects (visual-aliasing collapse under `naive`, `gated` + P2P accuracy jump with fewer visits, zero-`cal` `online_voi`, and `propagated` lookahead) replicate across both generative (`JointGMM`) and discriminative (`MultimodalMLP`) black-box classifiers.
+
 ### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
 - `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
 - `v2_uav_greedy` (active 6 m `res=2` / 2 m `res=1`): **79.47%**, UAV E `100.40`, Rov E `18.30`, `1726.8` cells.
@@ -91,9 +98,9 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 
 ## Next research stage (designed, not yet implemented)
 
-1. **Classifier diversity & multi-domain stress tests:**
-   - Validate the full decentralized stack (`voi_table` / `online_voi` / `propagated` + `gated` propagation + `selective` `edge_fusion`) with a second black-box `SemanticEstimator` plug-in (e.g., neural/MLP or `TerrainClassifier`) to confirm true model-agnosticism.
-2. **Fleet scalability & stronger SOTA planner baseline:**
-   - Parameterize arbitrary fleet sizes (`num_drones`, `num_rovers`) and optionally add an MCTS planner baseline for scalability and SOTA comparison tables.
+1. **Fleet scalability (`num_drones`, `num_rovers`) & stronger SOTA planner baseline (`MCTS`):**
+   - Parameterize arbitrary fleet sizes in `FleetSpec` / `decentralized_mission.py` (`1+1`, `2+2`, `2+4`, `4+4`) and optionally add an MCTS planner baseline for SOTA comparison tables.
+2. **Formal mathematical specification (`docs/FORMULATION.md`):**
+   - Document the unified multi-fidelity decentralized active perception formulation (submodular probabilistic coverage $F(S)$, Empirical-Bayes `online_voi` reliability gating, and consistency-gated cross-modal kernel propagation).
 
 
