@@ -20,7 +20,9 @@ from phdsim.decision.acquisition.semantic_rover import MIN_RGB_ENTROPY, ROVER_FO
 from phdsim.environments.semantic_terrain import TerrainConfig, generate_terrain
 from phdsim.evaluation.semantic_terrain import semantic_metrics
 from phdsim.experiments.scout.semantic_fusion import compare_observations
-from phdsim.planning.coverage_sweep import Plot, SweepRobot, plan_coverage_sweep, regular_sites
+from phdsim.planning.coverage_sweep import (
+    Plot, SweepRobot, plan_coverage_sweep, plan_multi_robot_sweep, regular_sites,
+)
 from phdsim.planning.x500_trajectory import MODEL_ID, SECONDS_PER_TICK, x500_flight, x500_level_travel_ticks
 from phdsim.sensors.semantic_terrain import (
     CaptureConditions, CapturePose, LidarConfig, RGBConfig, RGBSample, TerrainObservation, capture_lidar, capture_rgb,
@@ -160,7 +162,7 @@ def fixed_drone_tasks(plot: Plot, drones: tuple[SweepRobot, ...], sensors: dict[
                       altitude_m: float, fov_deg: float) -> tuple[list[Task], dict]:
     side = nadir_footprint_side(altitude_m, fov_deg, plot.cell_size_m)
     footprint = (side, side)
-    plan = plan_coverage_sweep(plot, regular_sites(plot, footprint), drones)
+    plan = plan_multi_robot_sweep(plot, regular_sites(plot, footprint), drones)
     positions = {drone.agent_id: drone.start_xy for drone in drones}
     tasks = []
     for route in plan.routes:

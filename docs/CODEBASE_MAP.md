@@ -16,7 +16,7 @@ Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib o
 | `docs/SCOUT_SEMANTIC_WORKSTREAMS.md` | Earlier SCOUT workstream notes. |
 | `configs/scout/` | Benchmark JSON configs and terrain profiles (`profiles/agri.json`). |
 | `src/phdsim/` | Python package (simulation, plug-in perception, modular decentralized decision loop, CLI). |
-| `tests/` | Python `unittest` suite (52 tests). |
+| `tests/` | Python `unittest` suite (55 tests). |
 | `apps/scout-studio/` | Frozen offline WebGL2 replay visualizer (`scout-replay-v1`, `serve.py --host/--port`) + 4 Node.js tests. |
 | `Dockerfile`, `docker-compose.yml` | Zero-dependency container setup serving SCOUT Studio (`8768`, auto-seeds a demo replay if `runs/` is empty) and a `scout-bench` CLI profile. |
 | `runs/` | Git-ignored output directory for benchmark results and replays. |
@@ -38,7 +38,7 @@ Agent-oriented map of what lives where on branch `master` (Python 3.11+ stdlib o
 - `src/phdsim/belief/semantic_mlp.py` — Plug-in `MultimodalMLPClassifier` (`mlp`, discriminative 3-head 1-hidden-layer tanh/softmax neural network trained with mini-batch Adam in pure Python stdlib).
 
 ### Flight Timing & Fixed Sweep Planning
-- `src/phdsim/planning/coverage_sweep.py` — Regular site tiling (`regular_sites`, `Plot`, `CaptureSite`, `SweepRobot`) and budget-aware coverage sweep planner (`plan_coverage_sweep`).
+- `src/phdsim/planning/coverage_sweep.py` — Regular site tiling (`regular_sites`, `Plot`, `CaptureSite`, `SweepRobot`), optimal 2-robot sweep (`plan_coverage_sweep`), and arbitrary $N \ge 1$ multi-robot sweep (`plan_multi_robot_sweep`).
 - `src/phdsim/planning/x500_trajectory.py` — X500 quadcopter 3D kinematics (`SECONDS_PER_TICK`, `x500_level_travel_ticks`, jerk/accel/speed limits).
 
 ### Modular Decentralized Decision Stack (`src/phdsim/decision/`)
@@ -79,10 +79,10 @@ All active decentralized components plug into the unified 5-step event loop via 
   - `semantic_voi.py` — `CrossModalGainEstimator` (Empirical-Bayes offline VoI table) and legacy `SelectiveRoverVoIPlanner`.
 
 ### Experiment Runners & CLI (`src/phdsim/experiments/scout/`, `src/phdsim/cli/`)
-- `src/phdsim/experiments/scout/decentralized_mission.py` — Main event-driven 5-step agent loop (`run_decentralized_mission`) with per-agent `_LocalBelief`, strictly passive `base`, explicit `deliver()`, online VoI feedback, and propagation anchors.
+- `src/phdsim/experiments/scout/decentralized_mission.py` — Main event-driven 5-step agent loop (`run_decentralized_mission`, `fleet_start_positions`) supporting arbitrary `num_drones` / `num_rovers`, per-agent `_LocalBelief`, strictly passive `base`, explicit `deliver()`, online VoI feedback, and propagation anchors.
 - `src/phdsim/experiments/scout/semantic_mission.py` — Legacy shared-map mission runners (`Task`, `GroundTransit`, `observe`, `as_capture`, `fixed_drone_tasks`, `class_labels`).
 - `src/phdsim/experiments/scout/semantic_fusion.py` — Standalone semantic fusion runner/helper.
-- `src/phdsim/experiments/scout/bench_config.py` — JSON schema & validation (`BenchConfig`, `TerrainSpec` including `test_illumination`, `SeedsSpec` enforcing disjoint `fit`/`cal`/`test`, `FleetSpec`, `VariantSpec`, `load_bench_config`, `parse_bench_config`).
+- `src/phdsim/experiments/scout/bench_config.py` — JSON schema & validation (`BenchConfig`, `TerrainSpec` including `test_illumination`, `SeedsSpec` enforcing disjoint `fit`/`cal`/`test`, `FleetSpec` with `num_drones`/`num_rovers`, `VariantSpec` with per-variant `fleet` override, `load_bench_config`, `parse_bench_config`).
 - `src/phdsim/experiments/scout/bench_runner.py` — Paired multi-seed benchmark orchestrator (`run_benchmark`, `run_variant_seed`, `collect_training_examples`, `fit_registered_classifier`, `fit_cross_modal_gain_estimator`, `plugin_catalog`, CSV/JSON/table export, replay export).
 - `src/phdsim/experiments/scout/provenance.py` — Git commit / environment provenance metadata for benchmark runs.
 - `src/phdsim/cli/scout_bench.py` & `src/phdsim/cli/__main__.py` — CLI entry point (`python3 -m phdsim.cli scout-bench`).
@@ -91,7 +91,7 @@ All active decentralized components plug into the unified 5-step event loop via 
 
 ## 3. Core Runtime Invariants (Do Not Violate)
 
-1. **No shared global map in `decentralized` policy:** Each robot (`drone-1`, `drone-2`, `rover-1`, `rover-2`) and `base` has its own `_LocalBelief`. Information moves exclusively through `Message` objects in `deliver()`.
+1. **No shared global map in `decentralized` policy:** Each robot (`drone-1..N`, `rover-1..M`) and `base` has its own `_LocalBelief`. Information moves exclusively through `Message` objects in `deliver()`.
 2. **Strictly passive `base`:** `base` never sends intents, feedback, or termination signals. End-of-mission accuracy is evaluated strictly on `beliefs["base"].estimates()`.
 3. **Zero online ground truth:** Ground truth is used only offline for `seeds.fit` classifier training, `seeds.cal` VoI calibration (when offline prior is enabled), and offline final evaluation.
 4. **Edge-fusion protection:** Propagation never overwrites cells with direct LiDAR or direct edge-fused rover predictions (`direct_lidar_t` in `_LocalBelief._rebuild_if_dirty`).
@@ -119,6 +119,7 @@ All active decentralized components plug into the unified 5-step event loop via 
 | `bench_propagated_est_overview.json` | 48×36 fast-UAV overview (`6 m`, 10 seeds) `PropagatedValueEstimator` greedy & beam ablation. |
 | `bench_mlp_propagation_48x36.json` | 48×36 tight-budget (`3 m`, 10 seeds) `MultimodalMLPClassifier` model-agnosticism test. |
 | `bench_mlp_overview_48x36.json` | 48×36 fast-UAV overview (`6 m`, 10 seeds) `MultimodalMLPClassifier` model-agnosticism test. |
+| `bench_scalability_48x36.json` | 48×36 (`6 m`, 10 seeds) fleet scalability (`1U+1G` → `4U+4G`), equal-energy parallelism, and `selective` vs `broadcast_all` traffic scaling. |
 | `profiles/agri.json` | Alternative 3-class agricultural terrain profile (`exposed_soil`, `gravel`, `low_vegetation`). |
 
 ---
@@ -132,6 +133,7 @@ All active decentralized components plug into the unified 5-step event loop via 
 | `tests/test_scout_online_voi.py` | Zero-GT signals, decentralized per-agent state isolation, warm-start shift adaptation, zero-`cal` end-to-end run, 3-vs-20 class-count invariance. |
 | `tests/test_scout_propagated_estimator.py` | `GatedPropagator.expected_influence`, patch-size leverage, visual barriers & masked cells, `OnlineVoIEstimator` reliability gate, exact probabilistic submodular beam, CLI smoke. |
 | `tests/test_scout_semantic_mlp.py` | `MultimodalMLPClassifier` protocol, determinism, visual-alias disambiguation, validation, end-to-end decentralized smoke. |
+| `tests/test_scout_scalability.py` | `plan_multi_robot_sweep` (`N = 1, 2, 4, 6`), `FleetSpec` validation, `1U+1G` / `2U+0G` / `4U+4G` end-to-end smoke, and `selective` vs `broadcast_all` traffic savings. |
 | `tests/test_scout_bench.py` | Legacy benchmark runner, validation rules, replay/CSV export. |
 | `tests/test_scout_semantic_gmm.py` | `JointGMMClassifier` protocol and marginalization. |
 | `tests/test_scout_semantic_mission.py` | Legacy semantic mission timing and X500 trajectory constraints. |

@@ -91,6 +91,12 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
   - `rgb_only` **69.76%**; `voi_table` (`none`) **72.14%** (`+2.38 pp`, `9.6` visits); `voi_table` (`naive`) **61.12%** (**`-8.63 pp` collapse**); `voi_table` (`gated` + P2P) **75.74%** (`+5.98 pp`, `7.9` visits); `prop(voi_table) + beam` **76.02%** (`+6.26 pp`, `8.5` visits); zero-`cal` `online_voi + gated` **76.18%** (`+6.42 pp`).
 - **Key finding:** All core effects (visual-aliasing collapse under `naive`, `gated` + P2P accuracy jump with fewer visits, zero-`cal` `online_voi`, and `propagated` lookahead) replicate across both generative (`JointGMM`) and discriminative (`MultimodalMLP`) black-box classifiers.
 
+### Fleet scalability pilot — `48×36` (`6 m`, 10 seeds, zero-`cal` `prop(online_voi)` + `selective` + `edge_fusion` + `gated` P2P, `configs/scout/bench_scalability_48x36.json`)
+- **Scaling team size (`1U+1G` → `4U+4G`, `18 E`/rover):** `rgb_only (2U+0G)` **70.62%** → `1U+1G` **73.29%** (`72.1` ticks) → `2U+2G` **77.50%** (`62.5` ticks, `3797` cells) → `2U+4G` **78.50%** (`5955` cells) → `4U+4G` **79.18%** (`+8.56 pp`, `6453` cells).
+- **Propagation efficiency vs brute-force fleet doubling:** `2U+2G` **with** `gated` P2P + `prop(online_voi)` (**77.50%**, `11.3` visits, `34.45` E) beats a **2× larger `4U+4G` team without propagation** (**77.36%**, `23.0` visits, `67.64` E) using half the rover energy.
+- **Communication traffic scaling (`selective` vs `broadcast_all`):** traffic savings grow with team size — `-57.4%` at `2U+2G` (`3797` vs `8912` cells) → **`-67.0%` at `4U+4G`** (`6453` vs `19529` cells) with `< 0.4 pp` accuracy difference.
+- **Equal-total-energy parallelism (`36 E` total):** `4U+4G` (`9 E`/rover) reaches **76.90%** in **34.3 ticks** vs `2U+2G` (`18 E`/rover) **77.50%** in **62.5 ticks** (**`-45%` makespan**).
+
 ### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
 - `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
 - `v2_uav_greedy` (active 6 m `res=2` / 2 m `res=1`): **79.47%**, UAV E `100.40`, Rov E `18.30`, `1726.8` cells.
@@ -98,9 +104,9 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 
 ## Next research stage (designed, not yet implemented)
 
-1. **Fleet scalability (`num_drones`, `num_rovers`) & stronger SOTA planner baseline (`MCTS`):**
-   - Parameterize arbitrary fleet sizes in `FleetSpec` / `decentralized_mission.py` (`1+1`, `2+2`, `2+4`, `4+4`) and optionally add an MCTS planner baseline for SOTA comparison tables.
-2. **Formal mathematical specification (`docs/FORMULATION.md`):**
+1. **Formal mathematical specification (`docs/FORMULATION.md`):**
    - Document the unified multi-fidelity decentralized active perception formulation (submodular probabilistic coverage $F(S)$, Empirical-Bayes `online_voi` reliability gating, and consistency-gated cross-modal kernel propagation).
+2. **Stronger SOTA planner baseline (`MCTS`):**
+   - Add an MCTS planner plug-in alongside `greedy` and `receding_horizon_beam` for SOTA comparison tables.
 
 

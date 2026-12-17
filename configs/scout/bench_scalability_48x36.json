@@ -1,0 +1,124 @@
+{
+  "name": "bench-scalability-48x36",
+  "description": "Fleet scalability benchmark on 48x36 (1728 cells, alt=6m, 10 seeds) scaling 1U+1G -> 2U+2G -> 2U+4G -> 4U+4G, plus equal-total-energy parallelism and broadcast vs selective communication scaling.",
+  "terrain": {
+    "profile": "default",
+    "width": 48,
+    "height": 36,
+    "cell_size_m": 0.5,
+    "patches_per_class": 6,
+    "shade_box": [4, 4, 12, 10]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 10},
+    "cal": [],
+    "test": {"start": 2001, "count": 10}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 6.0,
+    "drone_energy_budget": 150.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 18.0,
+    "rover_footprint": [5, 5],
+    "num_drones": 2,
+    "num_rovers": 2
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "propagated",
+    "params": {
+      "base": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "influence_weight": 0.5,
+      "reliability_gate": true
+    }
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "propagation": {
+    "type": "gated",
+    "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB (6 m)",
+      "policy": "rgb_only",
+      "fleet": {"num_drones": 2, "num_rovers": 0}
+    },
+    {
+      "name": "s1_1u1g_sel",
+      "label": "1U+1G · Prop(OnlineVoI) + selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 1, "num_rovers": 1}
+    },
+    {
+      "name": "s2_2u2g_sel",
+      "label": "2U+2G · Prop(OnlineVoI) + selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 2, "num_rovers": 2}
+    },
+    {
+      "name": "s3_2u4g_sel",
+      "label": "2U+4G · Prop(OnlineVoI) + selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 2, "num_rovers": 4}
+    },
+    {
+      "name": "s4_4u4g_sel",
+      "label": "4U+4G · Prop(OnlineVoI) + selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 4, "num_rovers": 4}
+    },
+    {
+      "name": "s5_4u4g_eqE",
+      "label": "4U+4G (equal total E=36) · selective",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 4, "num_rovers": 4, "rover_energy_budget": 9.0}
+    },
+    {
+      "name": "s6_4u4g_noprop",
+      "label": "4U+4G · OnlineVoI bez propagacji",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 4, "num_rovers": 4},
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "propagation": {"type": "none"}
+    },
+    {
+      "name": "c1_2u2g_bcast",
+      "label": "2U+2G · broadcast_all",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 2, "num_rovers": 2},
+      "comm": {"type": "broadcast_all", "params": {"fusion_mode": "edge_fusion"}}
+    },
+    {
+      "name": "c2_4u4g_bcast",
+      "label": "4U+4G · broadcast_all",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 4, "num_rovers": 4},
+      "comm": {"type": "broadcast_all", "params": {"fusion_mode": "edge_fusion"}}
+    }
+  ]
+}

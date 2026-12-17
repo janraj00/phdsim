@@ -106,12 +106,12 @@ class SweepPlan:
     orientation: str
     split: int         # number of strips in the top/left block
     first_block_agent: str
-    routes: tuple[RobotRoute, RobotRoute]  # input robot order
+    routes: tuple[RobotRoute, ...]  # input robot order
     covered_cells: int
 
     @property
     def makespan_ticks(self) -> int:
-        return max(route.finish_tick for route in self.routes)
+        return max((route.finish_tick for route in self.routes), default=0)
 
 
 def regular_sites(plot: Plot, footprint_size: Cell) -> tuple[CaptureSite, ...]:
@@ -234,3 +234,129 @@ def plan_coverage_sweep(
                     best = SweepPlan(orientation, split, robots[first_block].agent_id,
                                      (routes[0], routes[1]), score[0])
     return best
+
+
+def _score_multi(paths: Sequence[tuple[Capture, ...]], masks: dict[CaptureSite, int]) -> tuple[int, int]:
+    covered = finish = 0
+    for capture in merge(*paths, key=attrgetter("finish_tick")):
+        updated = covered | masks[capture.site]
+        if updated != covered:
+            finish = capture.finish_tick
+            covered = updated
+    return covered.bit_count(), -finish
+
+
+def _partition_balanced(items: Sequence, n_parts: int) -> list[list]:
+    total = len(items)
+    base, rem = divmod(total, n_parts)
+    parts: list[list] = []
+    pos = 0
+    for i in range(n_parts):
+        size = base + (1 if i < rem else 0)
+        parts.append(list(items[pos : pos + size]))
+        pos += size
+    return parts
+
+
+def plan_multi_robot_sweep(
+    plot: Plot, sites: Iterable[CaptureSite], robots: Sequence[SweepRobot]
+) -> SweepPlan:
+    """Budget-aware coverage sweep for any N >= 1 robots with distinct IDs.
+
+    Delegates directly to ``plan_coverage_sweep`` when ``len(robots) == 2`` to
+    preserve exact optimal 2-robot splits. For ``N == 1`` or ``N >= 3``, tries
+    both horizontal and vertical strip orientations, partitions strips (or flat
+    serpentine sites when fewer strips than robots exist) into N contiguous
+    balanced blocks matched to robots by start proximity, and picks the best
+    per-robot serpentine endpoint orientation.
+    """
+    n_robots = len(robots)
+    if n_robots < 1 or len({r.agent_id for r in robots}) != n_robots:
+        raise ValueError("expected at least one robot with distinct IDs")
+    if n_robots == 2:
+        return plan_coverage_sweep(plot, sites, robots)
+
+    sites_t = tuple(sites)
+    masks = {site: _support_mask(plot, site) for site in sites_t}
+    if len({site.xy for site in sites_t}) != len(sites_t):
+        raise ValueError("capture poses must be unique")
+
+    if not sites_t:
+        empty_routes = tuple(RobotRoute(r.agent_id, ()) for r in robots)
+        return SweepPlan("horizontal", 0, robots[0].agent_id, empty_routes, 0)
+
+    best_score = (-1, 0)
+    best: SweepPlan | None = None
+
+    for orientation, along, across in (("horizontal", 0, 1), ("vertical", 1, 0)):
+        ordered = sorted(sites_t, key=lambda s: (s.xy[across], s.xy[along]))
+        strips = [tuple(group) for _, group in groupby(ordered, key=lambda s: s.xy[across])]
+
+        if n_robots == 1:
+            robot = robots[0]
+            for path in _route_options(robot, strips, plot.cell_size_m):
+                score = _score_multi((path,), masks)
+                if score <= best_score:
+                    continue
+                best_score = score
+                trimmed = tuple(c for c in path if c.finish_tick <= -score[1])
+                best = SweepPlan(orientation, len(strips), robot.agent_id, (RobotRoute(robot.agent_id, trimmed),), score[0])
+            continue
+
+        # Partition into n_robots contiguous balanced blocks of strips (or flat serpentine sites if too few strips).
+        if len(strips) >= n_robots:
+            strip_blocks: list[list[tuple[CaptureSite, ...]]] = _partition_balanced(strips, n_robots)
+        else:
+            serpentine = [
+                site
+                for i, strip in enumerate(strips)
+                for site in (reversed(strip) if i % 2 else strip)
+            ]
+            site_chunks = _partition_balanced(serpentine, n_robots)
+            strip_blocks = [[tuple(chunk)] if chunk else [] for chunk in site_chunks]
+
+        # Match robots to blocks by proximity of robot start_xy to block centroid (greedy Hungarian-lite).
+        block_centroids: list[tuple[float, float]] = []
+        for blk in strip_blocks:
+            pts = [s.xy for strip in blk for s in strip]
+            if pts:
+                cx = sum(p[0] for p in pts) / len(pts)
+                cy = sum(p[1] for p in pts) / len(pts)
+                block_centroids.append((cx, cy))
+            else:
+                block_centroids.append((plot.width * 0.5, plot.height * 0.5))
+
+        assigned_block = [0] * n_robots
+        remaining_blocks = set(range(n_robots))
+        # Sort robots deterministically by across-coordinate then along-coordinate.
+        robot_order = sorted(range(n_robots), key=lambda idx: (robots[idx].start_xy[across], robots[idx].start_xy[along], idx))
+        for r_idx in robot_order:
+            rx, ry = robots[r_idx].start_xy
+            chosen = min(
+                remaining_blocks,
+                key=lambda b: (dist((rx, ry), block_centroids[b]), b),
+            )
+            assigned_block[r_idx] = chosen
+            remaining_blocks.remove(chosen)
+
+        # Pick best serpentine direction independently per robot (maximize covered cells, then minimize finish_tick).
+        chosen_paths: list[tuple[Capture, ...]] = []
+        for r_idx, robot in enumerate(robots):
+            blk = strip_blocks[assigned_block[r_idx]]
+            options = _route_options(robot, blk, plot.cell_size_m)
+            best_opt = max(options, key=lambda opt: _score_multi((opt,), masks))
+            chosen_paths.append(best_opt)
+
+        score = _score_multi(chosen_paths, masks)
+        if score > best_score:
+            best_score = score
+            routes = tuple(
+                RobotRoute(robot.agent_id, tuple(c for c in path if c.finish_tick <= -score[1]))
+                for robot, path in zip(robots, chosen_paths, strict=True)
+            )
+            first_agent = robots[assigned_block.index(0)].agent_id if 0 in assigned_block else robots[0].agent_id
+            best = SweepPlan(orientation, len(strip_blocks[0]), first_agent, routes, score[0])
+
+    assert best is not None
+    return best
+

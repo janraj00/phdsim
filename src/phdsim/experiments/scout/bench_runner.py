@@ -41,7 +41,7 @@ from phdsim.decision.sampler import SAMPLER_TYPES, build_sampler, validate_sampl
 from phdsim.environments.semantic_terrain import SemanticTerrain, TerrainConfig, generate_terrain
 from phdsim.evaluation.semantic_terrain import semantic_metrics
 from phdsim.experiments.scout.bench_config import BenchConfig, ClassifierSpec, ComponentSpec, FleetSpec, VariantSpec
-from phdsim.experiments.scout.decentralized_mission import run_decentralized_mission
+from phdsim.experiments.scout.decentralized_mission import fleet_start_positions, run_decentralized_mission
 from phdsim.experiments.scout.provenance import source_identity
 from phdsim.experiments.scout.semantic_mission import (
     AERIAL_SENSORS,
@@ -58,7 +58,7 @@ from phdsim.experiments.scout.semantic_mission import (
     observe,
     replay_tasks,
 )
-from phdsim.planning.coverage_sweep import Plot, SweepRobot, plan_coverage_sweep, regular_sites
+from phdsim.planning.coverage_sweep import Plot, SweepRobot, plan_multi_robot_sweep, regular_sites
 from phdsim.planning.x500_trajectory import MODEL_ID, SECONDS_PER_TICK, x500_level_travel_ticks
 from phdsim.sensors.semantic_terrain import CaptureConditions
 
@@ -138,33 +138,35 @@ def fit_registered_classifier(
 
 
 def _make_drones(plot: Plot, fleet: FleetSpec) -> tuple[SweepRobot, ...]:
-    return (
-        SweepRobot("drone-1", (0, 0), None, 2, 0.8, 2, fleet.drone_energy_budget, x500_level_travel_ticks),
+    starts = fleet_start_positions(plot, fleet.num_drones)
+    return tuple(
         SweepRobot(
-            "drone-2",
-            (plot.width - 1, plot.height - 1),
+            f"drone-{i}",
+            xy,
             None,
             2,
             0.8,
             2,
             fleet.drone_energy_budget,
             x500_level_travel_ticks,
-        ),
+        )
+        for i, xy in enumerate(starts, start=1)
     )
 
 
-def _make_rovers(drones: tuple[SweepRobot, ...], fleet: FleetSpec) -> tuple[SweepRobot, ...]:
+def _make_rovers(plot: Plot, fleet: FleetSpec) -> tuple[SweepRobot, ...]:
+    starts = fleet_start_positions(plot, fleet.num_rovers)
     return tuple(
         SweepRobot(
             f"rover-{i}",
-            drone.start_xy,
+            xy,
             fleet.rover_speed_m_per_tick,
             2,
             0.4,
             1,
             fleet.rover_energy_budget,
         )
-        for i, drone in enumerate(drones, start=1)
+        for i, xy in enumerate(starts, start=1)
     )
 
 
@@ -191,7 +193,7 @@ def _policy_rgb_only(grid, plot, model, fleet, params, capture_task):
 
 def _policy_selective_rovers_entropy(grid, plot, model, fleet, params, capture_task):
     drones = _make_drones(plot, fleet)
-    rovers = _make_rovers(drones, fleet)
+    rovers = _make_rovers(plot, fleet)
     tasks, summary = fixed_drone_tasks(
         plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
     )
@@ -202,9 +204,13 @@ def _policy_selective_rovers_entropy(grid, plot, model, fleet, params, capture_t
     ]
     agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
 
-    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    ground_makespan = (
+        plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers).makespan_ticks
+        if rovers
+        else 0
+    )
     last_drone_tick = max((t.finish_tick for t in tasks), default=0)
-    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_plan.makespan_ticks)))
+    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_makespan)))
     min_entropy = float(params.get("min_rgb_entropy", MIN_RGB_ENTROPY))
     planner = SelectiveRoverPlanner(
         plot, rovers, deadline, min_rgb_entropy=min_entropy, rover_footprint=fleet.rover_footprint,
@@ -243,7 +249,7 @@ def _policy_selective_rovers_entropy(grid, plot, model, fleet, params, capture_t
 
 def _policy_full_ground_sweep(grid, plot, model, fleet, params, capture_task):
     drones = _make_drones(plot, fleet)
-    rovers = _make_rovers(drones, fleet)
+    rovers = _make_rovers(plot, fleet)
     tasks, summary = fixed_drone_tasks(
         plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
     )
@@ -254,9 +260,13 @@ def _policy_full_ground_sweep(grid, plot, model, fleet, params, capture_task):
     ]
     agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
 
-    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    ground_plan = (
+        plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+        if rovers
+        else None
+    )
     rover_visits = 0
-    for route in ground_plan.routes:
+    for route in (ground_plan.routes if ground_plan is not None else ()):
         origin = next(r.start_xy for r in rovers if r.agent_id == route.agent_id)
         for cap in route.captures:
             rover_visits += 1
@@ -349,11 +359,15 @@ def fit_cross_modal_gain_estimator(
     grid = Grid(terrain_cfg.width, terrain_cfg.height, terrain_cfg.cell_size_m)
     plot = Plot(grid.width, grid.height, grid.cell_size_m)
     drones = _make_drones(plot, fleet)
-    rovers = _make_rovers(drones, fleet)
+    rovers = _make_rovers(plot, fleet)
     drone_tasks, _ = fixed_drone_tasks(
         plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
     )
-    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    ground_plan = (
+        plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+        if rovers
+        else None
+    )
     rover_tasks = [
         Task(
             route.agent_id,
@@ -365,7 +379,7 @@ def fit_cross_modal_gain_estimator(
             ROVER_SENSOR_HEIGHT_M,
             nominal_footprint_wh=fleet.rover_footprint,
         )
-        for route in ground_plan.routes
+        for route in (ground_plan.routes if ground_plan is not None else ())
         for cap in route.captures
     ]
 
@@ -393,7 +407,7 @@ def _policy_selective_rovers_voi(grid, plot, model, fleet, params, capture_task)
         raise ValueError("selective_rovers_voi requires a calibrated CrossModalGainEstimator")
 
     drones = _make_drones(plot, fleet)
-    rovers = _make_rovers(drones, fleet)
+    rovers = _make_rovers(plot, fleet)
     tasks, summary = fixed_drone_tasks(
         plot, drones, {d.agent_id: ("rgb",) for d in drones}, fleet.initial_altitude_m, fleet.drone_fov_deg,
     )
@@ -404,9 +418,13 @@ def _policy_selective_rovers_voi(grid, plot, model, fleet, params, capture_task)
     ]
     agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
 
-    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    ground_makespan = (
+        plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers).makespan_ticks
+        if rovers
+        else 0
+    )
     last_drone_tick = max((t.finish_tick for t in tasks), default=0)
-    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_plan.makespan_ticks)))
+    deadline = int(params.get("deadline_tick", max(last_drone_tick, ground_makespan)))
     min_site_gain = float(params.get("min_site_gain", DEFAULT_MIN_SITE_GAIN))
     planner = SelectiveRoverVoIPlanner(
         plot,
@@ -690,13 +708,14 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             raise ValueError(f"unknown classifier {clf_spec.type!r}; available: {sorted(CLASSIFIER_REGISTRY)}")
         if variant.policy == "selective_rovers_voi" and not config.seeds.cal:
             raise ValueError("selective_rovers_voi requires nonempty seeds.cal (disjoint from fit and test)")
+        variant_fleet = variant.fleet or config.fleet
         if variant.policy == "decentralized":
             unknown_pp = set(variant.policy_params) - {"deadline_tick"}
             if unknown_pp:
                 raise ValueError(f"variant {variant.name!r}: unknown decentralized policy_params: {sorted(unknown_pp)}")
             comp = _resolve_decentralized_components(variant, config)
             validate_sampler_params(
-                comp["sampler"].type, comp["sampler"].params, footprint_wh=config.fleet.rover_footprint,
+                comp["sampler"].type, comp["sampler"].params, footprint_wh=variant_fleet.rover_footprint,
             )
             validate_estimator_params(comp["estimator"].type, comp["estimator"].params)
             validate_planner_params(comp["planner"].type, comp["planner"].params)
@@ -708,7 +727,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             if uav_planner_spec.type != "fixed_sweep":
                 validate_planner_params(uav_planner_spec.type, uav_planner_spec.params)
                 validate_sampler_params(
-                    comp["uav_sampler"].type, comp["uav_sampler"].params, footprint_wh=config.fleet.rover_footprint,
+                    comp["uav_sampler"].type, comp["uav_sampler"].params, footprint_wh=variant_fleet.rover_footprint,
                 )
                 validate_estimator_params(comp["uav_estimator"].type, comp["uav_estimator"].params)
                 if _needs_offline_voi(comp["uav_estimator"]) and not config.seeds.cal:
@@ -718,7 +737,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
 
     examples = collect_training_examples(terrain_cfg, config.seeds.fit)
     model_cache: dict[tuple[str, str], SemanticEstimator] = {}
-    voi_cache: dict[tuple[str, str, int, float], CrossModalGainEstimator] = {}
+    voi_cache: dict[tuple[str, str, int, float, float, float, tuple[int, int]], CrossModalGainEstimator] = {}
 
     def get_model(spec: ClassifierSpec) -> SemanticEstimator:
         key = (spec.type, json.dumps(spec.params, sort_keys=True))
@@ -726,13 +745,23 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             model_cache[key] = fit_registered_classifier(spec, terrain_cfg, examples)
         return model_cache[key]
 
-    def get_voi(spec: ClassifierSpec, model: SemanticEstimator, params: dict[str, Any]) -> CrossModalGainEstimator:
+    def get_voi(
+        spec: ClassifierSpec, model: SemanticEstimator, params: dict[str, Any], cal_fleet: FleetSpec,
+    ) -> CrossModalGainEstimator:
         bins = int(params.get("prob_bins", DEFAULT_PROB_BINS))
         prior = float(params.get("offline_prior_strength", params.get("prior_strength", DEFAULT_PRIOR_STRENGTH)))
-        key = (spec.type, json.dumps(spec.params, sort_keys=True), bins, prior)
+        key = (
+            spec.type,
+            json.dumps(spec.params, sort_keys=True),
+            bins,
+            prior,
+            cal_fleet.initial_altitude_m,
+            cal_fleet.drone_fov_deg,
+            cal_fleet.rover_footprint,
+        )
         if key not in voi_cache:
             voi_cache[key] = fit_cross_modal_gain_estimator(
-                terrain_cfg, config.seeds.cal, model, config.fleet, cal_conditions, bins=bins, prior_strength=prior,
+                terrain_cfg, config.seeds.cal, model, cal_fleet, cal_conditions, bins=bins, prior_strength=prior,
             )
         return voi_cache[key]
 
@@ -745,11 +774,13 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
 
     for variant in config.variants:
         clf_spec = variant.classifier or config.classifier
+        variant_fleet = variant.fleet or config.fleet
+        fleet_tag = f"{variant_fleet.num_drones}U+{variant_fleet.num_rovers}G"
         model = get_model(clf_spec)
         policy_context: dict[str, Any] = {}
         resolved_components: dict[str, str] = {}
         if variant.policy == "selective_rovers_voi":
-            policy_context["_gain_estimator"] = get_voi(clf_spec, model, variant.policy_params)
+            policy_context["_gain_estimator"] = get_voi(clf_spec, model, variant.policy_params, config.fleet)
         elif variant.policy == "decentralized":
             comp = _resolve_decentralized_components(variant, config)
             for key, spec in comp.items():
@@ -763,10 +794,23 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 "uav_planner": comp["uav_planner"].type,
                 "propagation": comp["propagation"].type,
             }
-            if _needs_offline_voi(comp["estimator"]):
-                policy_context["_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["estimator"]))
-            if comp["uav_planner"].type != "fixed_sweep" and _needs_offline_voi(comp["uav_estimator"]):
-                policy_context["_uav_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["uav_estimator"]))
+            if _needs_offline_voi(comp["estimator"]) or (
+                comp["uav_planner"].type != "fixed_sweep" and _needs_offline_voi(comp["uav_estimator"])
+            ):
+                cal_fleet = FleetSpec(
+                    drone_fov_deg=variant_fleet.drone_fov_deg,
+                    initial_altitude_m=variant_fleet.initial_altitude_m,
+                    drone_energy_budget=config.fleet.drone_energy_budget,
+                    rover_speed_m_per_tick=config.fleet.rover_speed_m_per_tick,
+                    rover_energy_budget=config.fleet.rover_energy_budget,
+                    rover_footprint=variant_fleet.rover_footprint,
+                    num_drones=config.fleet.num_drones,
+                    num_rovers=config.fleet.num_rovers,
+                )
+                if _needs_offline_voi(comp["estimator"]):
+                    policy_context["_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["estimator"]), cal_fleet)
+                if comp["uav_planner"].type != "fixed_sweep" and _needs_offline_voi(comp["uav_estimator"]):
+                    policy_context["_uav_gain_estimator"] = get_voi(clf_spec, model, _voi_params(comp["uav_estimator"]), cal_fleet)
 
         per_seed: list[dict] = []
         variant_dir = output_dir / variant.name
@@ -779,7 +823,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
                 terrains[seed],
                 model,
                 variant,
-                config.fleet,
+                variant_fleet,
                 test_conditions,
                 record_replay=want_replay,
                 policy_context=policy_context,
@@ -803,6 +847,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             "label": variant.label,
             "policy": variant.policy,
             "classifier": clf_spec.type,
+            "fleet": fleet_tag,
             **resolved_components,
             "mean_accuracy": round(fmean(r["accuracy_whole_area"] for r in per_seed), 6),
             "mean_rgb_accuracy": round(fmean(r["rgb_accuracy_whole_area"] for r in per_seed), 6),
@@ -854,7 +899,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
     )
 
     csv_fields = [
-        "name", "label", "policy", "classifier",
+        "name", "label", "policy", "classifier", "fleet",
         "uav_planner", "sampler", "estimator", "planner", "comm", "fusion_mode", "propagation",
         "mean_accuracy", "delta_vs_rgb_pp", "mean_coverage",
         "mean_drone_visits", "mean_rover_visits", "mean_rover_energy", "mean_drone_energy",
@@ -877,6 +922,8 @@ def format_comparison_table(comparison: dict) -> str:
         or v.get("mean_estimator_calls", 0) > 0
         for v in comparison["variants"]
     )
+    fleets = {v.get("fleet") for v in comparison["variants"] if v.get("fleet")}
+    show_fleet = len(fleets) > 1 or any(f != "2U+2G" for f in fleets)
     show_uav = any(
         v.get("uav_planner") not in (None, "", "fixed_sweep")
         for v in comparison["variants"]
@@ -891,6 +938,8 @@ def format_comparison_table(comparison: dict) -> str:
     )
     if show_dec:
         lead = ["Variant"]
+        if show_fleet:
+            lead.append("Fleet")
         if show_uav:
             lead.append("UAV")
         lead.extend(["Sampler", "Estimator", "Planner", "Comm"])
@@ -915,6 +964,8 @@ def format_comparison_table(comparison: dict) -> str:
     for v in comparison["variants"]:
         if show_dec:
             row = [v["name"]]
+            if show_fleet:
+                row.append(v.get("fleet", "-"))
             if show_uav:
                 row.append(v.get("uav_planner", "-"))
             row.extend([

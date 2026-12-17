@@ -138,6 +138,8 @@ class FleetSpec:
     rover_speed_m_per_tick: float = 0.7
     rover_energy_budget: float = 65.0
     rover_footprint: tuple[int, int] = (5, 5)
+    num_drones: int = 2
+    num_rovers: int = 2
 
     def __post_init__(self):
         if not (0.0 < self.drone_fov_deg < 180.0):
@@ -152,6 +154,10 @@ class FleetSpec:
             raise ValueError("fleet.rover_energy_budget must be positive")
         if len(self.rover_footprint) != 2 or any(type(n) is not int or n < 1 for n in self.rover_footprint):
             raise ValueError("fleet.rover_footprint must be two positive integers")
+        if type(self.num_drones) is not int or self.num_drones < 1:
+            raise ValueError("fleet.num_drones must be an integer >= 1")
+        if type(self.num_rovers) is not int or self.num_rovers < 0:
+            raise ValueError("fleet.num_rovers must be an integer >= 0")
 
 
 @dataclass(frozen=True)
@@ -161,6 +167,7 @@ class VariantSpec:
     policy: str
     policy_params: dict[str, Any] = field(default_factory=dict)
     classifier: ClassifierSpec | None = None
+    fleet: FleetSpec | None = None
     sampler: ComponentSpec | None = None
     estimator: ComponentSpec | None = None
     planner: ComponentSpec | None = None
@@ -236,6 +243,40 @@ def _parse_component(raw: Any, field_name: str) -> ComponentSpec | None:
     return ComponentSpec(type=raw["type"], params=dict(params))
 
 
+_FLEET_KEYS = {
+    "drone_fov_deg",
+    "initial_altitude_m",
+    "drone_energy_budget",
+    "rover_speed_m_per_tick",
+    "rover_energy_budget",
+    "rover_footprint",
+    "num_drones",
+    "num_rovers",
+}
+
+
+def _parse_fleet(raw: Any, base: FleetSpec | None, field_name: str) -> FleetSpec:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{field_name} must be a JSON object")
+    unknown = set(raw) - _FLEET_KEYS
+    if unknown:
+        raise ValueError(f"{field_name} has unexpected keys: {sorted(unknown)}")
+    defaults = base or FleetSpec()
+    fp_raw = raw.get("rover_footprint", defaults.rover_footprint)
+    if not isinstance(fp_raw, (list, tuple)) or len(fp_raw) != 2:
+        raise ValueError(f"{field_name}.rover_footprint must be a 2-element list of positive integers")
+    return FleetSpec(
+        drone_fov_deg=raw.get("drone_fov_deg", defaults.drone_fov_deg),
+        initial_altitude_m=raw.get("initial_altitude_m", defaults.initial_altitude_m),
+        drone_energy_budget=raw.get("drone_energy_budget", defaults.drone_energy_budget),
+        rover_speed_m_per_tick=raw.get("rover_speed_m_per_tick", defaults.rover_speed_m_per_tick),
+        rover_energy_budget=raw.get("rover_energy_budget", defaults.rover_energy_budget),
+        rover_footprint=(fp_raw[0], fp_raw[1]),
+        num_drones=raw.get("num_drones", defaults.num_drones),
+        num_rovers=raw.get("num_rovers", defaults.num_rovers),
+    )
+
+
 def parse_bench_config(raw: dict) -> BenchConfig:
     if not isinstance(raw, dict):
         raise ValueError("benchmark config must be a JSON object")
@@ -282,17 +323,7 @@ def parse_bench_config(raw: dict) -> BenchConfig:
     default_propagation = _parse_component(raw.get("propagation"), "propagation")
 
     f_raw = raw.get("fleet", {})
-    if not isinstance(f_raw, dict):
-        raise ValueError("fleet must be a JSON object")
-    fp = f_raw.get("rover_footprint", [5, 5])
-    fleet = FleetSpec(
-        drone_fov_deg=f_raw.get("drone_fov_deg", 60.0),
-        initial_altitude_m=f_raw.get("initial_altitude_m", 3.0),
-        drone_energy_budget=f_raw.get("drone_energy_budget", 65.0),
-        rover_speed_m_per_tick=f_raw.get("rover_speed_m_per_tick", 0.7),
-        rover_energy_budget=f_raw.get("rover_energy_budget", 65.0),
-        rover_footprint=(fp[0], fp[1]),
-    )
+    fleet = _parse_fleet(f_raw, None, "fleet")
 
     v_raw = raw.get("variants")
     if not isinstance(v_raw, list) or not v_raw:
@@ -307,6 +338,7 @@ def parse_bench_config(raw: dict) -> BenchConfig:
             raise ValueError(f"duplicate variant name: {v_name!r}")
         seen_names.add(v_name)
         v_clf = _parse_classifier(item.get("classifier"), None) if "classifier" in item else None
+        v_fleet = _parse_fleet(item["fleet"], fleet, f"variant {v_name!r}.fleet") if "fleet" in item else None
         params = item.get("policy_params", {})
         if not isinstance(params, dict):
             raise ValueError(f"variant {v_name!r}: policy_params must be a JSON object")
@@ -317,6 +349,7 @@ def parse_bench_config(raw: dict) -> BenchConfig:
                 policy=item.get("policy", ""),
                 policy_params=dict(params),
                 classifier=v_clf,
+                fleet=v_fleet,
                 sampler=_parse_component(item.get("sampler"), f"variant {v_name!r}.sampler"),
                 estimator=_parse_component(item.get("estimator"), f"variant {v_name!r}.estimator"),
                 planner=_parse_component(item.get("planner"), f"variant {v_name!r}.planner"),

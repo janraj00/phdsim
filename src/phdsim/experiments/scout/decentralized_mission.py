@@ -47,7 +47,8 @@ from phdsim.experiments.scout.semantic_mission import (
     display_xy,
     fixed_drone_tasks,
 )
-from phdsim.planning.coverage_sweep import CaptureSite, Plot, SweepRobot, plan_coverage_sweep, regular_sites
+from phdsim.core.grid import Cell
+from phdsim.planning.coverage_sweep import CaptureSite, Plot, SweepRobot, plan_multi_robot_sweep, regular_sites
 from phdsim.planning.x500_trajectory import MODEL_ID, x500_level_travel_ticks
 
 
@@ -215,34 +216,70 @@ class _LocalBelief:
         return self._prop_stats
 
 
+def fleet_start_positions(plot: Plot, count: int) -> tuple[Cell, ...]:
+    """Return deterministic perimeter start positions for any count >= 0 robots.
+
+    For count == 2, returns the canonical opposite corners ((0, 0), (w-1, h-1))
+    matching all legacy 2xUAV + 2xUGV benchmarks identically.
+    """
+    if count <= 0:
+        return ()
+    w, h = plot.width - 1, plot.height - 1
+    anchors: list[Cell] = [
+        (0, 0),
+        (w, h),
+        (w, 0),
+        (0, h),
+        (w // 2, 0),
+        (w // 2, h),
+        (0, h // 2),
+        (w, h // 2),
+    ]
+    if count <= len(anchors):
+        return tuple(anchors[:count])
+    perimeter: list[Cell] = (
+        [(x, 0) for x in range(plot.width)]
+        + [(w, y) for y in range(1, plot.height)]
+        + [(x, h) for x in range(w - 1, -1, -1)]
+        + [(0, y) for y in range(h - 1, 0, -1)]
+    )
+    extra = count - len(anchors)
+    step = max(1, len(perimeter) // extra)
+    for i in range(extra):
+        anchors.append(perimeter[(i * step) % len(perimeter)])
+    return tuple(anchors)
+
+
 def _make_drones(plot: Plot, fleet: FleetSpec) -> tuple[SweepRobot, ...]:
-    return (
-        SweepRobot("drone-1", (0, 0), None, 2, 0.8, 2, fleet.drone_energy_budget, x500_level_travel_ticks),
+    starts = fleet_start_positions(plot, fleet.num_drones)
+    return tuple(
         SweepRobot(
-            "drone-2",
-            (plot.width - 1, plot.height - 1),
+            f"drone-{i}",
+            xy,
             None,
             2,
             0.8,
             2,
             fleet.drone_energy_budget,
             x500_level_travel_ticks,
-        ),
+        )
+        for i, xy in enumerate(starts, start=1)
     )
 
 
-def _make_rovers(drones: tuple[SweepRobot, ...], fleet: FleetSpec) -> tuple[SweepRobot, ...]:
+def _make_rovers(plot: Plot, fleet: FleetSpec) -> tuple[SweepRobot, ...]:
+    starts = fleet_start_positions(plot, fleet.num_rovers)
     return tuple(
         SweepRobot(
             f"rover-{i}",
-            drone.start_xy,
+            xy,
             fleet.rover_speed_m_per_tick,
             2,
             0.4,
             1,
             fleet.rover_energy_budget,
         )
-        for i, drone in enumerate(drones, start=1)
+        for i, xy in enumerate(starts, start=1)
     )
 
 
@@ -268,7 +305,7 @@ def run_decentralized_mission(
     """Run the unified 5-step event-driven agent loop and return base-assembled predictions."""
     active_propagator: CrossModalPropagator = propagator if propagator is not None else NonePropagator()
     drones = _make_drones(plot, fleet)
-    rovers = _make_rovers(drones, fleet)
+    rovers = _make_rovers(plot, fleet)
     active_uav = uav_planner is not None
     if active_uav and (uav_sampler is None or uav_estimator is None):
         raise ValueError("active UAV mode requires uav_sampler, uav_estimator, and uav_planner")
@@ -299,9 +336,13 @@ def run_decentralized_mission(
     ]
     agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
 
-    ground_plan = plan_coverage_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers)
+    ground_makespan = (
+        plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers).makespan_ticks
+        if rovers
+        else 0
+    )
     last_fixed_drone_tick = max((t.finish_tick for t in fixed_tasks), default=0)
-    deadline = int(deadline_tick if deadline_tick is not None else max(last_fixed_drone_tick, ground_plan.makespan_ticks))
+    deadline = int(deadline_tick if deadline_tick is not None else max(last_fixed_drone_tick, ground_makespan))
 
     peer_roles: dict[str, AgentRole] = {
         **{d.agent_id: "uav" for d in drones},
