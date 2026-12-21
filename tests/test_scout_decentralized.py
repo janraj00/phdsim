@@ -202,8 +202,8 @@ class DecentralizedDecisionTests(unittest.TestCase):
         self.assertIn("decentralized", catalog["policies"])
         self.assertEqual(set(catalog["samplers"]), {"regular_grid", "local_plus_random", "coarse_to_fine"})
         self.assertEqual(set(catalog["estimators"]), {"entropy", "voi_table", "online_voi", "propagated", "aerial_uncertainty"})
-        self.assertEqual(set(catalog["planners"]), {"greedy", "receding_horizon_beam"})
-        self.assertEqual(set(catalog["uav_planners"]), {"fixed_sweep", "greedy", "receding_horizon_beam"})
+        self.assertEqual(set(catalog["planners"]), {"greedy", "receding_horizon_beam", "mcts"})
+        self.assertEqual(set(catalog["uav_planners"]), {"fixed_sweep", "greedy", "receding_horizon_beam", "mcts"})
         self.assertEqual(set(catalog["comms"]), {"broadcast_all", "selective"})
 
         # Reject unknown sampler parameter before running any seed.
