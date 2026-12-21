@@ -105,7 +105,7 @@ class JointGMMClassifierTests(unittest.TestCase):
 
         model = JointGMMClassifier.fit(("soil", "rock"), valid, n_components=1)
         with self.assertRaises(ValueError):
-            model.predict([CellFeatures(None, None)], "thermal")  # type: ignore[arg-type]
+            model.predict([CellFeatures(None, None)], "radar")  # type: ignore[arg-type]
 
     def test_mission_accepts_arbitrary_plug_in_estimator_and_cli_gmm(self):
         class ConstantPlugInEstimator:

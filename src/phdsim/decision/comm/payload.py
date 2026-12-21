@@ -77,17 +77,19 @@ def encode_base_predictions(
             )
         return updates
 
+    mod = capture.modality
+    mod_preds = local_state.thermal if (mod == "thermal" and local_state.thermal) else local_state.lidar
     for xy in selected_xys:
         idx = grid.index(xy)
+        mod_pred = mod_preds[idx]
         if fusion_mode == "predictions_at_base":
-            pred = local_state.lidar[idx]
-            if pred is not None:
-                updates.append(CellPredictionUpdate(xy=xy, mode="lidar", prediction=pred))
+            if mod_pred is not None:
+                updates.append(CellPredictionUpdate(xy=xy, mode=mod, prediction=mod_pred))
         elif fusion_mode == "edge_fusion":
-            if local_state.rgb[idx] is not None and local_state.lidar[idx] is not None and local_state.fused[idx] is not None:
+            if local_state.rgb[idx] is not None and mod_pred is not None and local_state.fused[idx] is not None:
                 updates.append(CellPredictionUpdate(xy=xy, mode="fused", prediction=local_state.fused[idx]))
-            elif local_state.lidar[idx] is not None:
-                updates.append(CellPredictionUpdate(xy=xy, mode="lidar", prediction=local_state.lidar[idx]))
+            elif mod_pred is not None:
+                updates.append(CellPredictionUpdate(xy=xy, mode=mod, prediction=mod_pred))
     return updates
 
 
@@ -112,11 +114,11 @@ def route_anchors(
 
 
 class SentCellLedger:
-    """Per-link deduplication tracker supporting finest-resolution RGB upgrades."""
+    """Per-link deduplication tracker supporting finest-resolution RGB upgrades and ground modalities."""
 
     def __init__(self) -> None:
         self._rgb_res: dict[tuple[str, str], dict[int, int]] = defaultdict(dict)
-        self._lidar_idx: dict[tuple[str, str], set[int]] = defaultdict(set)
+        self._ground_idx: dict[tuple[str, str, str], set[int]] = defaultdict(set)
 
     def rgb_is_new_or_sharper(self, sender_id: str, recipient_id: str, idx: int, resolution_cells: int) -> bool:
         sent = self._rgb_res[(sender_id, recipient_id)]
@@ -126,8 +128,14 @@ class SentCellLedger:
         sent = self._rgb_res[(sender_id, recipient_id)]
         sent[idx] = min(resolution_cells, sent.get(idx, resolution_cells))
 
+    def ground_is_sent(self, sender_id: str, recipient_id: str, modality: str, idx: int) -> bool:
+        return idx in self._ground_idx[(sender_id, recipient_id, modality)]
+
+    def mark_ground(self, sender_id: str, recipient_id: str, modality: str, idx: int) -> None:
+        self._ground_idx[(sender_id, recipient_id, modality)].add(idx)
+
     def lidar_is_sent(self, sender_id: str, recipient_id: str, idx: int) -> bool:
-        return idx in self._lidar_idx[(sender_id, recipient_id)]
+        return self.ground_is_sent(sender_id, recipient_id, "lidar", idx)
 
     def mark_lidar(self, sender_id: str, recipient_id: str, idx: int) -> None:
-        self._lidar_idx[(sender_id, recipient_id)].add(idx)
+        self.mark_ground(sender_id, recipient_id, "lidar", idx)

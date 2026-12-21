@@ -207,11 +207,12 @@ class OnlineVoIEstimator:
         cell_scores: dict[int, float] = {}
         total = 0.0
         agent_id = state.agent_id
+        own_ground = state.own_ground_preds()
         for idx in candidate.cell_indices:
             if idx in state.blocked_cells or idx in state.propagated_cells:
                 continue
             photo = state.rgb[idx]
-            if photo is None or state.lidar[idx] is not None:
+            if photo is None or own_ground[idx] is not None:
                 continue
             gain = self.expected_gain(agent_id, photo)
             cell_scores[idx] = gain

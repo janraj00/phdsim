@@ -25,14 +25,20 @@ from phdsim.planning.coverage_sweep import (
 )
 from phdsim.planning.x500_trajectory import MODEL_ID, SECONDS_PER_TICK, x500_flight, x500_level_travel_ticks
 from phdsim.sensors.semantic_terrain import (
-    CaptureConditions, CapturePose, LidarConfig, RGBConfig, RGBSample, TerrainObservation, capture_lidar, capture_rgb,
+    CaptureConditions, CapturePose, LidarConfig, RGBConfig, RGBSample, TerrainObservation,
+    ThermalConfig, ThermalSample, capture_lidar, capture_rgb, capture_thermal,
     nadir_footprint_side, rgb_resolution_cells,
 )
 
 
 FIT_SEEDS = tuple(range(11, 31))
 LABELS = {"exposed_soil": "Odsłonięta gleba", "rock": "Skała", "low_vegetation": "Niska roślinność"}
-LAYER_LABELS = {"rgb": "Klasy · RGB", "lidar": "Klasy · LiDAR", "fused": "Klasy · fuzja"}
+LAYER_LABELS = {
+    "rgb": "Klasy · RGB",
+    "lidar": "Klasy · LiDAR",
+    "thermal": "Klasy · termowizja",
+    "fused": "Klasy · fuzja",
+}
 AERIAL_SENSORS = {"drone-1": ("rgb",), "drone-2": ("rgb", "lidar")}
 ROVER_SENSOR_HEIGHT_M = 0.8
 
@@ -95,8 +101,15 @@ def display_xy(xy: Cell) -> tuple[float, float]:
 
 
 def as_capture(observation: TerrainObservation) -> Capture:
-    samples = tuple(Sample(sample.xy, sample.rgb if isinstance(sample, RGBSample) else (sample.surface_m,))
-                    for sample in observation.samples)
+    samples = tuple(
+        Sample(
+            sample.xy,
+            sample.rgb
+            if isinstance(sample, RGBSample)
+            else ((sample.temperature_c,) if isinstance(sample, ThermalSample) else (sample.surface_m,)),
+        )
+        for sample in observation.samples
+    )
     return Capture(observation.observation_id, observation.sensor_id, observation.modality,
                    observation.capture_tick, samples, resolution_cells=observation.resolution_cells)
 
@@ -117,6 +130,9 @@ def observe(fields, task: Task, seed: int, conditions: CaptureConditions) -> tup
     if "lidar" in task.sensors:
         captures.append(capture_lidar(fields, pose, sensor_id=f"{task.agent_id}-lidar",
                                       config=LidarConfig(footprint_wh=footprint_wh), **args))
+    if "thermal" in task.sensors:
+        captures.append(capture_thermal(fields, pose, sensor_id=f"{task.agent_id}-thermal",
+                                        config=ThermalConfig(footprint_wh=footprint_wh), **args))
     if any(capture.footprint != task.footprint for capture in captures):
         raise ValueError("scheduled footprint and sensor support differ")
     return tuple(captures)

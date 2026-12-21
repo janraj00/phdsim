@@ -1,6 +1,6 @@
 # PHDSIM research handoff — SCOUT semantic branch
 
-Updated: **2026-12-11** (branch `master`).
+Updated: **2026-12-19** (branch `master`).
 
 > Earlier October PST900/UrbanIng work and November corridors/elevation pilots were removed from `master` after commit `2f3dc96` to keep the active research branch lean (Python 3.11+ stdlib only). Full history remains available in Git at `2f3dc96`.
 
@@ -97,6 +97,32 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 - **Communication traffic scaling (`selective` vs `broadcast_all`):** traffic savings grow with team size — `-57.4%` at `2U+2G` (`3797` vs `8912` cells) → **`-67.0%` at `4U+4G`** (`6453` vs `19529` cells) with `< 0.4 pp` accuracy difference.
 - **Equal-total-energy parallelism (`36 E` total):** `4U+4G` (`9 E`/rover) reaches **76.90%** in **34.3 ticks** vs `2U+2G` (`18 E`/rover) **77.50%** in **62.5 ticks** (**`-45%` makespan**).
 
+### 3-modal heterogeneous fleet & emergent role specialization pilot — `UAV RGB + UGV LiDAR + UGV Thermal` (`48×36`, `6 m`, 10 seeds, `configs/scout/bench_3modal_48x36.json`)
+- **Physical sensor complementarity (independent `temperature_c` RNG stream, zero change to 2-modal benchmarks):**
+  - `exposed_soil` vs `rock` (dark visual alias): **LiDAR resolves** (flat vs rough), Thermal cannot (both warm `~33–34 °C`).
+  - `exposed_soil` vs `low_vegetation` (flat dry brown alias): **Thermal resolves** (warm `34 °C` vs cool `21 °C`), LiDAR cannot (both flat `0.012 m`).
+  - Zero hardcoded sensor-to-class rules, zero ground truth online, zero `cal` seeds; modality-scoped P2P feedback & intent blocking prevent cross-modality VoI poisoning while allowing complementary rovers to rescue unresolved sites.
+- **Paired `2U+2G` apples-to-apples comparison (`rover_energy_budget=28.0`, `selective` + `edge_fusion` + `gated` P2P, `JointGMM(K=3)`):**
+
+| Variant | Fleet | Estimator | Prop | Acc % | Δ RGB | Visits | Rov E | PropC |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| `rgb_only` | `2U+0G` | — | — | 70.47 | +0.00 | 0.00 | 0.00 | 0.0 |
+| `m1_2L_prop` | `2U+2L` | `prop(online_voi)` | `gated` | 78.42 | +7.95 | 16.70 | 53.56 | 183.8 |
+| `m2_2T_prop` | `2U+2T` | `prop(online_voi)` | `gated` | 78.52 | +8.06 | 16.30 | 52.78 | 147.0 |
+| `m3_1L1T_ent` | `2U+1L+1T` | `entropy` | `gated` | 78.79 | +8.32 | 21.00 | 54.59 | 160.9 |
+| `m4_1L1T_onl` | `2U+1L+1T` | `online_voi` | `gated` | 80.35 | +9.88 | 16.60 | 52.94 | 207.4 |
+| `m5_1L1T_prop` | `2U+1L+1T` | `prop(online_voi)` | `gated` | **82.01** | **+11.54** | **16.10** | **52.65** | 258.4 |
+| `m6_1L1T_noprop` | `2U+1L+1T` | `online_voi` | `none` | 78.11 | +7.64 | 18.80 | 52.92 | 0.0 |
+
+- **Emergent role specialization (10 seeds, `2U+1L+1T`, `E=28`):**
+  - Blind `entropy`: LiDAR rover wastes **27.3%** of visits on `low_vegetation` (`45.5%` rock); Thermal rover wastes **36.0%** of visits on `rock` (`30.6%` vegetation).
+  - Zero-`cal` `online_voi`: LiDAR cuts wasted `low_vegetation` visits to **17.3%**; Thermal jumps to **63.7%** `low_vegetation` and cuts wasted `rock` visits to **11.0%**.
+  - Zero-`cal` `prop(online_voi)`: LiDAR reaches **60.0%** `rock` / **9.3%** `low_vegetation` (`-66%` waste); Thermal reaches **55.8%** `low_vegetation` / **15.1%** `rock` (`-58%` waste), while cutting team visits by **-23%** (`16.1` vs `21.0`) and beating both single-sensor teams by **+3.5 pp**.
+- **Scaling & model-agnosticism checks (`2U+2L+2T`, `E=18`):**
+  - `JointGMM` (10 seeds): `2U+4L` **78.45%**, `2U+4T` **79.18%**, `2U+2L+2T (entropy)` **79.42%** (`22.0` visits) → `2U+2L+2T (online_voi)` **80.77%** (`16.9` visits).
+  - `MultimodalMLP` (5 seeds): `2U+4L` **77.67%**, `2U+4T` **77.30%**, `2U+2L+2T (entropy)` **77.27%** → **`2U+2L+2T (prop(online_voi))` 81.01%** (`+3.74 pp` over blind `entropy`).
+- Verified with **59 Python unit tests + 4 SCOUT Studio JS tests**; 2-modal benchmarks remain bit-for-bit identical (`include_thermal=False` when no thermal rovers are configured).
+
 ### Full-fleet active UAV (`6m/2m`, `resolution_cells=2` at `6m`) + UGV pilot — `24×18`, 30 seeds (`configs/scout/bench_decentralized_fleet.json`)
 - `v1_uav_fixed` (`fixed_sweep` 3 m, `res=1`): **80.12%**, UAV E `49.98`, Rov E `18.66`, `1029.7` cells.
 - `v2_uav_greedy` (active 6 m `res=2` / 2 m `res=1`): **79.47%**, UAV E `100.40`, Rov E `18.30`, `1726.8` cells.
@@ -105,7 +131,7 @@ All runs use `JointGMMClassifier(K=3)` with disjoint `fit` / `cal` / `test` spli
 ## Next research stage (designed, not yet implemented)
 
 1. **Formal mathematical specification (`docs/FORMULATION.md`):**
-   - Document the unified multi-fidelity decentralized active perception formulation (submodular probabilistic coverage $F(S)$, Empirical-Bayes `online_voi` reliability gating, and consistency-gated cross-modal kernel propagation).
+   - Document the unified multi-fidelity decentralized active perception formulation (submodular probabilistic coverage $F(S)$, Empirical-Bayes `online_voi` reliability gating, emergent heterogeneous role specialization, and consistency-gated cross-modal kernel propagation).
 2. **Stronger SOTA planner baseline (`MCTS`):**
    - Add an MCTS planner plug-in alongside `greedy` and `receding_horizon_beam` for SOTA comparison tables.
 

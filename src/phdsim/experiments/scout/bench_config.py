@@ -68,9 +68,20 @@ class TerrainSpec:
                 raise ValueError(f"{name}: expected a nonempty list of surface profiles")
             surfaces = []
             for entry in entries:
-                if not isinstance(entry, dict) or set(entry) != {"rgb", "height_m", "roughness_m"}:
-                    raise ValueError(f"{name}: each surface needs rgb, height_m and roughness_m")
-                surfaces.append(SurfaceProfile(tuple(entry["rgb"]), entry["height_m"], entry["roughness_m"]))
+                if (
+                    not isinstance(entry, dict)
+                    or not {"rgb", "height_m", "roughness_m"}.issubset(entry)
+                    or not set(entry).issubset({"rgb", "height_m", "roughness_m", "temperature_c"})
+                ):
+                    raise ValueError(f"{name}: each surface needs rgb, height_m and roughness_m (optional temperature_c)")
+                surfaces.append(
+                    SurfaceProfile(
+                        tuple(entry["rgb"]),
+                        entry["height_m"],
+                        entry["roughness_m"],
+                        float(entry.get("temperature_c", 28.0)),
+                    )
+                )
             classes.append(TerrainClass(name, tuple(surfaces)))
         class_tuple = tuple(classes)
         shares_tuple = None
@@ -130,6 +141,9 @@ class ComponentSpec:
     params: dict[str, Any] = field(default_factory=dict)
 
 
+_GROUND_MODALITIES = ("lidar", "thermal")
+
+
 @dataclass(frozen=True)
 class FleetSpec:
     drone_fov_deg: float = 60.0
@@ -140,6 +154,7 @@ class FleetSpec:
     rover_footprint: tuple[int, int] = (5, 5)
     num_drones: int = 2
     num_rovers: int = 2
+    rover_modalities: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not (0.0 < self.drone_fov_deg < 180.0):
@@ -158,6 +173,17 @@ class FleetSpec:
             raise ValueError("fleet.num_drones must be an integer >= 1")
         if type(self.num_rovers) is not int or self.num_rovers < 0:
             raise ValueError("fleet.num_rovers must be an integer >= 0")
+        if self.rover_modalities:
+            if len(self.rover_modalities) != self.num_rovers:
+                raise ValueError("fleet.rover_modalities length must match fleet.num_rovers")
+            bad = [m for m in self.rover_modalities if m not in _GROUND_MODALITIES]
+            if bad:
+                raise ValueError(f"fleet.rover_modalities must use {_GROUND_MODALITIES}; got {bad}")
+
+    def resolved_rover_modalities(self) -> tuple[str, ...]:
+        if self.rover_modalities:
+            return self.rover_modalities
+        return ("lidar",) * self.num_rovers
 
 
 @dataclass(frozen=True)
@@ -252,6 +278,7 @@ _FLEET_KEYS = {
     "rover_footprint",
     "num_drones",
     "num_rovers",
+    "rover_modalities",
 }
 
 
@@ -265,6 +292,16 @@ def _parse_fleet(raw: Any, base: FleetSpec | None, field_name: str) -> FleetSpec
     fp_raw = raw.get("rover_footprint", defaults.rover_footprint)
     if not isinstance(fp_raw, (list, tuple)) or len(fp_raw) != 2:
         raise ValueError(f"{field_name}.rover_footprint must be a 2-element list of positive integers")
+    num_rovers = raw.get("num_rovers", defaults.num_rovers)
+    if "rover_modalities" in raw:
+        rm_raw = raw["rover_modalities"]
+        if not isinstance(rm_raw, (list, tuple)) or any(not isinstance(m, str) for m in rm_raw):
+            raise ValueError(f"{field_name}.rover_modalities must be a list of modality strings")
+        rover_modalities = tuple(rm_raw)
+    elif defaults.rover_modalities and len(defaults.rover_modalities) == num_rovers:
+        rover_modalities = defaults.rover_modalities
+    else:
+        rover_modalities = ()
     return FleetSpec(
         drone_fov_deg=raw.get("drone_fov_deg", defaults.drone_fov_deg),
         initial_altitude_m=raw.get("initial_altitude_m", defaults.initial_altitude_m),
@@ -273,7 +310,8 @@ def _parse_fleet(raw: Any, base: FleetSpec | None, field_name: str) -> FleetSpec
         rover_energy_budget=raw.get("rover_energy_budget", defaults.rover_energy_budget),
         rover_footprint=(fp_raw[0], fp_raw[1]),
         num_drones=raw.get("num_drones", defaults.num_drones),
-        num_rovers=raw.get("num_rovers", defaults.num_rovers),
+        num_rovers=num_rovers,
+        rover_modalities=rover_modalities,
     )
 
 

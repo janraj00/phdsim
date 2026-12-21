@@ -15,6 +15,7 @@ from time import perf_counter
 from typing import Any
 
 from phdsim.belief.semantic_terrain import (
+    ALL_MODES,
     MODES,
     Capture,
     Grid,
@@ -67,6 +68,26 @@ def _bayes_fuse(classes: tuple[str, ...], rgb_pred: Prediction, lidar_pred: Pred
     return Prediction(classes[best_idx], probs, ids)
 
 
+def _bayes_fuse_many(classes: tuple[str, ...], preds: list[Prediction]) -> Prediction:
+    """Combine two or more marginal modality distributions under a uniform class prior."""
+    if len(preds) == 1:
+        return preds[0]
+    n_classes = len(classes)
+    products = [1.0] * n_classes
+    ids: set[str] = set()
+    for p in preds:
+        ids.update(p.observation_ids)
+        for i, v in enumerate(p.probabilities):
+            products[i] *= v
+    total = sum(products)
+    if total > 0.0:
+        probs = tuple(v / total for v in products)
+    else:
+        probs = tuple(1.0 / n_classes for _ in range(n_classes))
+    best_idx = max(range(n_classes), key=lambda i: (probs[i], -i))
+    return Prediction(classes[best_idx], probs, tuple(sorted(ids)))
+
+
 class _LocalBelief:
     """Per-agent or base local semantic map rebuilt lazily from captures, predictions, and anchors."""
 
@@ -76,13 +97,20 @@ class _LocalBelief:
         self.propagator = propagator
         self._captures: list[Capture] = []
         self._seen_ids: set[str] = set()
+        self._has_thermal_capture = False
         self._pred_rgb: dict[int, tuple[int, Prediction, tuple[float, float, float] | None]] = {}
         self._pred_lidar: dict[int, Prediction] = {}
+        self._pred_thermal: dict[int, Prediction] = {}
         self._pred_fused: dict[int, Prediction] = {}
         self._anchors: list[ReferenceAnchor] = []
         n = grid.width * grid.height
         empty = (None,) * n
-        self._predictions: dict[Mode, tuple[Prediction | None, ...]] = {mode: empty for mode in MODES}
+        self._predictions: dict[Mode, tuple[Prediction | None, ...]] = {
+            "rgb": empty,
+            "lidar": empty,
+            "thermal": empty,
+            "fused": empty,
+        }
         self._rgb_features: tuple[tuple[float, float, float] | None, ...] = empty
         self._propagated_cells: frozenset[int] = frozenset()
         self._prop_stats: dict[str, int] = {"propagated_cells": 0, "blocked_consistency": 0}
@@ -95,6 +123,8 @@ class _LocalBelief:
                 continue
             self._seen_ids.add(capture.observation_id)
             self._captures.append(capture)
+            if capture.modality == "thermal":
+                self._has_thermal_capture = True
             changed = True
         if changed:
             self._dirty = True
@@ -112,9 +142,14 @@ class _LocalBelief:
             elif upd.mode == "lidar":
                 self._pred_lidar[idx] = upd.prediction
                 changed = True
-            elif upd.mode == "fused":
-                self._pred_fused[idx] = upd.prediction
+            elif upd.mode == "thermal":
+                self._pred_thermal[idx] = upd.prediction
                 changed = True
+            elif upd.mode == "fused":
+                prev = self._pred_fused.get(idx)
+                if prev is None or max(upd.prediction.probabilities) >= max(prev.probabilities):
+                    self._pred_fused[idx] = upd.prediction
+                    changed = True
         if changed:
             self._dirty = True
         return changed
@@ -135,6 +170,7 @@ class _LocalBelief:
             features = extract_features(self.grid, tuple(self._captures))
             rgb = list(self.model.predict(features, "rgb"))
             lidar = list(self.model.predict(features, "lidar"))
+            thermal = list(self.model.predict(features, "thermal")) if self._has_thermal_capture else [None] * n
             fused = list(self.model.predict(features, "fused"))
             rgb_feats: list[tuple[float, float, float] | None] = [
                 (f.rgb.values[0], f.rgb.values[1], f.rgb.values[2]) if f.rgb is not None else None
@@ -143,10 +179,11 @@ class _LocalBelief:
         else:
             rgb = [None] * n
             lidar = [None] * n
+            thermal = [None] * n
             fused = [None] * n
             rgb_feats = [None] * n
 
-        if self._pred_rgb or self._pred_lidar or self._pred_fused:
+        if self._pred_rgb or self._pred_lidar or self._pred_thermal or self._pred_fused:
             for idx, (_, pred, rgb_cue) in self._pred_rgb.items():
                 if rgb[idx] is None:
                     rgb[idx] = pred
@@ -155,25 +192,30 @@ class _LocalBelief:
             for idx, pred in self._pred_lidar.items():
                 if lidar[idx] is None:
                     lidar[idx] = pred
+            for idx, pred in self._pred_thermal.items():
+                if thermal[idx] is None:
+                    thermal[idx] = pred
             for idx in range(n):
                 if idx in self._pred_fused:
                     fused[idx] = self._pred_fused[idx]
-                elif fused[idx] is None or (rgb[idx] is not None and lidar[idx] is not None and not self._captures):
-                    if rgb[idx] is not None and lidar[idx] is not None:
-                        fused[idx] = _bayes_fuse(self.model.classes, rgb[idx], lidar[idx])
-                    elif rgb[idx] is not None:
-                        fused[idx] = rgb[idx]
-                    elif lidar[idx] is not None:
-                        fused[idx] = lidar[idx]
+                elif fused[idx] is None or not self._captures:
+                    avail = [p for p in (rgb[idx], lidar[idx], thermal[idx]) if p is not None]
+                    if len(avail) >= 2:
+                        fused[idx] = _bayes_fuse_many(self.model.classes, avail)
+                    elif len(avail) == 1:
+                        fused[idx] = avail[0]
 
         rgb_t = tuple(rgb)
         lidar_t = tuple(lidar)
+        thermal_t = tuple(thermal)
         fused_t = tuple(fused)
         rgb_feats_t = tuple(rgb_feats)
 
         if self._anchors:
-            direct_lidar_t = tuple(
-                lidar[i] if lidar[i] is not None else self._pred_fused.get(i)
+            direct_ground_t = tuple(
+                lidar[i]
+                if lidar[i] is not None
+                else (thermal[i] if thermal[i] is not None else self._pred_fused.get(i))
                 for i in range(n)
             )
             fused_t, propagated_cells, prop_stats = self.propagator.propagate(
@@ -181,7 +223,7 @@ class _LocalBelief:
                 self.grid,
                 rgb_feats_t,
                 rgb_t,
-                direct_lidar_t,
+                direct_ground_t,
                 fused_t,
                 tuple(self._anchors),
             )
@@ -195,6 +237,7 @@ class _LocalBelief:
         self._predictions = {
             "rgb": rgb_t,
             "lidar": lidar_t,
+            "thermal": thermal_t,
             "fused": fused_t,
         }
         self._dirty = False
@@ -306,6 +349,11 @@ def run_decentralized_mission(
     active_propagator: CrossModalPropagator = propagator if propagator is not None else NonePropagator()
     drones = _make_drones(plot, fleet)
     rovers = _make_rovers(plot, fleet)
+    rover_modalities = fleet.resolved_rover_modalities()
+    agent_modality: dict[str, str] = {
+        r.agent_id: mod for r, mod in zip(rovers, rover_modalities, strict=True)
+    }
+    replay_modes = ALL_MODES if "thermal" in rover_modalities else MODES
     active_uav = uav_planner is not None
     if active_uav and (uav_sampler is None or uav_estimator is None):
         raise ValueError("active UAV mode requires uav_sampler, uav_estimator, and uav_planner")
@@ -334,7 +382,14 @@ def run_decentralized_mission(
         }
         for d in drones
     ]
-    agents.extend({"id": r.agent_id, "label": "Łazik LiDAR", "start_xy": display_xy(r.start_xy)} for r in rovers)
+    agents.extend(
+        {
+            "id": r.agent_id,
+            "label": "Łazik Termowizyjny" if agent_modality[r.agent_id] == "thermal" else "Łazik LiDAR",
+            "start_xy": display_xy(r.start_xy),
+        }
+        for r in rovers
+    )
 
     ground_makespan = (
         plan_multi_robot_sweep(plot, regular_sites(plot, fleet.rover_footprint), rovers).makespan_ticks
@@ -424,6 +479,8 @@ def run_decentralized_mission(
             propagated_cells=belief.propagated_cells(),
             agent_id=agent_id,
             rgb_features=belief.rgb_features(),
+            thermal=est["thermal"],
+            agent_modality=agent_modality.get(agent_id, "lidar"),
         )
 
     sent_messages = 0
@@ -435,6 +492,7 @@ def run_decentralized_mission(
     plan_ms = 0.0
     rover_visits = 0
     drone_visits = 0
+    per_agent_visits: Counter[str] = Counter()
     uav_altitude_counts: Counter[float] = Counter()
 
     def deliver(messages: list[Message], tick_log: list[dict]) -> None:
@@ -456,6 +514,7 @@ def run_decentralized_mission(
                 if (
                     msg.recipient_id != BASE_ID
                     and peer_roles.get(msg.recipient_id) == "ugv"
+                    and agent_modality.get(msg.sender_id) == agent_modality.get(msg.recipient_id)
                     and getattr(estimator, "share_peer_feedback", False)
                     and hasattr(estimator, "observe_fusion")
                 ):
@@ -478,10 +537,11 @@ def run_decentralized_mission(
                     agent_peer_intents[recipient][intent.agent_id] = intent
                     if intent.role == "ugv":
                         if rec_role == "ugv":
-                            agent_visited_sites[recipient].add(intent.site)
-                            agent_blocked_cells[recipient].update(
-                                footprint_indices(intent.site.footprint, plot.width)
-                            )
+                            if agent_modality.get(intent.agent_id) == agent_modality.get(recipient):
+                                agent_visited_sites[recipient].add(intent.site)
+                                agent_blocked_cells[recipient].update(
+                                    footprint_indices(intent.site.footprint, plot.width)
+                                )
                         elif rec_role == "uav":
                             uav_rover_covered[recipient].update(
                                 footprint_indices(intent.site.footprint, plot.width)
@@ -534,32 +594,33 @@ def run_decentralized_mission(
                 peer_roles,
             )
 
-            # Extract confirmed reference anchors strictly from this rover's newly scanned LiDAR cells.
+            # Extract confirmed reference anchors strictly from this rover's newly scanned ground cells.
             if peer_roles[task.agent_id] == "ugv":
-                new_lidar_indices = tuple(
+                sender_mod = agent_modality.get(task.agent_id, "lidar")
+                new_ground_indices = tuple(
                     dict.fromkeys(
                         grid.index(sample.xy)
                         for cap in new_captures
-                        if cap.modality == "lidar"
+                        if cap.modality != "rgb"
                         for sample in cap.samples
                     )
                 )
-                if new_lidar_indices:
+                if new_ground_indices:
                     est = sender_belief.estimates()
                     if hasattr(estimator, "observe_fusion"):
                         fusion_pairs = [
                             (est["rgb"][idx], est["fused"][idx])
-                            for idx in new_lidar_indices
+                            for idx in new_ground_indices
                             if est["rgb"][idx] is not None and est["fused"][idx] is not None
                         ]
                         if fusion_pairs:
                             estimator.observe_fusion(task.agent_id, fusion_pairs)
                     anchors = active_propagator.extract_anchors(
                         task.agent_id,
-                        new_lidar_indices,
+                        new_ground_indices,
                         sender_belief.rgb_features(),
                         est["rgb"],
-                        est["lidar"],
+                        est[sender_mod],
                         est["fused"],
                         grid,
                     )
@@ -630,6 +691,8 @@ def run_decentralized_mission(
 
             if role == "ugv":
                 rover_visits += 1
+                per_agent_visits[robot.agent_id] += 1
+                rover_mod = agent_modality[robot.agent_id]
                 agent_visited_sites[robot.agent_id].add(assignment.site)
                 agent_blocked_cells[robot.agent_id].update(
                     footprint_indices(assignment.site.footprint, plot.width)
@@ -640,7 +703,7 @@ def run_decentralized_mission(
                     assignment.site.footprint,
                     assignment.start_tick,
                     assignment.finish_tick,
-                    ("lidar",),
+                    (rover_mod,),
                     ROVER_SENSOR_HEIGHT_M,
                     nominal_footprint_wh=fleet.rover_footprint,
                     ground_transit=GroundTransit(assignment.origin_xy, assignment.arrival_tick),
@@ -677,7 +740,7 @@ def run_decentralized_mission(
 
         if record_replay:
             base_predictions = beliefs[BASE_ID].estimates()
-            layers = {mode: [p.label if p else None for p in base_predictions[mode]] for mode in MODES}
+            layers = {mode: [p.label if p else None for p in base_predictions[mode]] for mode in replay_modes}
             layers["confidence"] = [
                 round(max(p.probabilities), 4) if p else None for p in base_predictions["fused"]
             ]
@@ -711,6 +774,8 @@ def run_decentralized_mission(
         summary["energy_reserved"].update({d.agent_id: agent_energy_reserved[d.agent_id] for d in drones})
     summary["energy_reserved"].update({r.agent_id: agent_energy_reserved[r.agent_id] for r in rovers})
     summary["rover_visits"] = rover_visits
+    summary["per_agent_visits"] = dict(per_agent_visits)
+    summary["rover_modalities"] = dict(agent_modality)
     summary["drone_visits"] = drone_visits
     summary["uav_altitudes_m"] = dict(sorted(uav_altitude_counts.items()))
     summary["sent_messages"] = sent_messages

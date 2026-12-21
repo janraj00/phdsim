@@ -149,6 +149,14 @@ class AgentMapState:
     propagated_cells: frozenset[int] = frozenset()
     agent_id: str = ""
     rgb_features: tuple[tuple[float, float, float] | None, ...] = ()
+    thermal: tuple[Prediction | None, ...] = ()
+    agent_modality: str = "lidar"
+
+    def own_ground_preds(self) -> tuple[Prediction | None, ...]:
+        """Return predictions for this ground agent's own sensing modality (lidar or thermal)."""
+        if self.agent_modality == "thermal" and self.thermal:
+            return self.thermal
+        return self.lidar
 
 
 @dataclass(frozen=True)

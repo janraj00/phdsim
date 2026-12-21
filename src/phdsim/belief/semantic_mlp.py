@@ -15,12 +15,13 @@ from math import exp, fsum, isfinite, sqrt, tanh
 from statistics import fmean
 from typing import Iterable
 
-from phdsim.belief.semantic_terrain import MODES, CellFeatures, Mode, Prediction
+from phdsim.belief.semantic_terrain import ALL_MODES, CellFeatures, Mode, Prediction
 from phdsim.core.randomness import keyed_rng
 
 
 _RGB_DIMS = 3
 _LIDAR_DIMS = 1
+_THERMAL_DIMS = 1
 _JOINT_DIMS = _RGB_DIMS + _LIDAR_DIMS
 _MIN_STD = 1e-3
 
@@ -212,6 +213,9 @@ class MultimodalMLPClassifier:
     rgb_head: _MLPHead
     lidar_head: _MLPHead
     fused_head: _MLPHead
+    thermal_head: _MLPHead | None = None
+    rgb_thermal_head: _MLPHead | None = None
+    all_fused_head: _MLPHead | None = None
 
     def __post_init__(self):
         if not self.classes or len(set(self.classes)) != len(self.classes):
@@ -223,6 +227,13 @@ class MultimodalMLPClassifier:
             ("fused_head", self.fused_head, _JOINT_DIMS),
         ):
             if head.input_dim != dim or head.n_classes != n_classes:
+                raise ValueError(f"{name} dimensions do not match classes/modality")
+        for name, head, dim in (
+            ("thermal_head", self.thermal_head, _THERMAL_DIMS),
+            ("rgb_thermal_head", self.rgb_thermal_head, _RGB_DIMS + _THERMAL_DIMS),
+            ("all_fused_head", self.all_fused_head, _JOINT_DIMS + _THERMAL_DIMS),
+        ):
+            if head is not None and (head.input_dim != dim or head.n_classes != n_classes):
                 raise ValueError(f"{name} dimensions do not match classes/modality")
 
     @classmethod
@@ -256,24 +267,33 @@ class MultimodalMLPClassifier:
         if type(seed) is not int:
             raise ValueError("seed must be an integer")
 
+        ex_list = list(examples)
+        has_thermal = any(cell.thermal is not None for _, cell in ex_list)
         class_to_idx = {label: i for i, label in enumerate(classes)}
-        by_class: dict[int, list[tuple[float, float, float, float]]] = {i: [] for i in range(len(classes))}
-        for label, cell in examples:
+        by_class: dict[int, list[tuple[float, ...]]] = {i: [] for i in range(len(classes))}
+        for label, cell in ex_list:
             if label not in class_to_idx:
                 raise ValueError(f"unknown class label {label!r}")
             if cell.rgb is not None and cell.lidar is not None:
                 if len(cell.rgb.values) != _RGB_DIMS or len(cell.lidar.values) != _LIDAR_DIMS:
                     raise ValueError("expected 3 RGB channels and 1 LiDAR feature")
-                by_class[class_to_idx[label]].append((*cell.rgb.values, *cell.lidar.values))
+                if has_thermal:
+                    if cell.thermal is None:
+                        continue
+                    if len(cell.thermal.values) != _THERMAL_DIMS:
+                        raise ValueError("expected 1 thermal feature")
+                    by_class[class_to_idx[label]].append((*cell.rgb.values, *cell.lidar.values, *cell.thermal.values))
+                else:
+                    by_class[class_to_idx[label]].append((*cell.rgb.values, *cell.lidar.values))
 
         for label, c_idx in class_to_idx.items():
             if not by_class[c_idx]:
-                raise ValueError(f"class {label!r} needs paired RGB and LiDAR training features")
+                raise ValueError(f"class {label!r} needs paired multimodal training features")
 
         # Deterministic stratified cap to keep pure-Python training fast while preserving class proportions.
         total_paired = sum(len(pts) for pts in by_class.values())
         rng = keyed_rng(seed, "multimodal-mlp-subsample", len(classes), max_train_samples)
-        joint_xs: list[tuple[float, float, float, float]] = []
+        joint_xs: list[tuple[float, ...]] = []
         ys: list[int] = []
         for c_idx in range(len(classes)):
             pts = list(by_class[c_idx])
@@ -286,7 +306,8 @@ class MultimodalMLPClassifier:
             ys.extend([c_idx] * len(pts))
 
         rgb_xs = [row[:_RGB_DIMS] for row in joint_xs]
-        lidar_xs = [row[_RGB_DIMS:] for row in joint_xs]
+        lidar_xs = [row[_RGB_DIMS : _RGB_DIMS + _LIDAR_DIMS] for row in joint_xs]
+        rgb_lidar_xs = [row[:_JOINT_DIMS] for row in joint_xs]
         n_classes = len(classes)
 
         rgb_head = _fit_mlp_head(
@@ -300,14 +321,34 @@ class MultimodalMLPClassifier:
             epochs=epochs, batch_size=batch_size, lr=lr, l2=l2, seed=seed, tag="lidar",
         )
         fused_head = _fit_mlp_head(
-            joint_xs, ys,
+            rgb_lidar_xs, ys,
             input_dim=_JOINT_DIMS, n_classes=n_classes, hidden_dim=hidden_dim,
             epochs=epochs, batch_size=batch_size, lr=lr, l2=l2, seed=seed, tag="fused",
         )
-        return cls(classes, rgb_head, lidar_head, fused_head)
+        if not has_thermal:
+            return cls(classes, rgb_head, lidar_head, fused_head)
+
+        thermal_xs = [row[_JOINT_DIMS:] for row in joint_xs]
+        rgb_thermal_xs = [(*row[:_RGB_DIMS], *row[_JOINT_DIMS:]) for row in joint_xs]
+        thermal_head = _fit_mlp_head(
+            thermal_xs, ys,
+            input_dim=_THERMAL_DIMS, n_classes=n_classes, hidden_dim=hidden_dim,
+            epochs=epochs, batch_size=batch_size, lr=lr, l2=l2, seed=seed, tag="thermal",
+        )
+        rgb_thermal_head = _fit_mlp_head(
+            rgb_thermal_xs, ys,
+            input_dim=_RGB_DIMS + _THERMAL_DIMS, n_classes=n_classes, hidden_dim=hidden_dim,
+            epochs=epochs, batch_size=batch_size, lr=lr, l2=l2, seed=seed, tag="rgb_thermal",
+        )
+        all_fused_head = _fit_mlp_head(
+            joint_xs, ys,
+            input_dim=_JOINT_DIMS + _THERMAL_DIMS, n_classes=n_classes, hidden_dim=hidden_dim,
+            epochs=epochs, batch_size=batch_size, lr=lr, l2=l2, seed=seed, tag="all_fused",
+        )
+        return cls(classes, rgb_head, lidar_head, fused_head, thermal_head, rgb_thermal_head, all_fused_head)
 
     def predict(self, cells: Iterable[CellFeatures], mode: Mode) -> tuple[Prediction | None, ...]:
-        if mode not in MODES:
+        if mode not in ALL_MODES:
             raise ValueError(f"unknown mode {mode!r}")
 
         n_classes = len(self.classes)
@@ -315,19 +356,30 @@ class MultimodalMLPClassifier:
         for cell in cells:
             rgb = cell.rgb if mode in ("rgb", "fused") else None
             lidar = cell.lidar if mode in ("lidar", "fused") else None
-            if rgb is None and lidar is None:
+            thermal = cell.thermal if (self.thermal_head is not None and mode in ("thermal", "fused")) else None
+            if rgb is None and lidar is None and thermal is None:
                 predictions.append(None)
                 continue
 
-            if rgb is not None and lidar is not None:
+            if rgb is not None and lidar is not None and thermal is not None and self.all_fused_head is not None:
+                probs = self.all_fused_head.predict_probs((*rgb.values, *lidar.values, *thermal.values))
+                ids = tuple(sorted(set(rgb.observation_ids) | set(lidar.observation_ids) | set(thermal.observation_ids)))
+            elif rgb is not None and thermal is not None and self.rgb_thermal_head is not None:
+                probs = self.rgb_thermal_head.predict_probs((*rgb.values, *thermal.values))
+                ids = tuple(sorted(set(rgb.observation_ids) | set(thermal.observation_ids)))
+            elif rgb is not None and lidar is not None:
                 probs = self.fused_head.predict_probs((*rgb.values, *lidar.values))
                 ids = tuple(sorted(set(rgb.observation_ids) | set(lidar.observation_ids)))
             elif rgb is not None:
                 probs = self.rgb_head.predict_probs(rgb.values)
                 ids = rgb.observation_ids
-            else:
+            elif lidar is not None:
                 probs = self.lidar_head.predict_probs(lidar.values)
                 ids = lidar.observation_ids
+            else:
+                assert thermal is not None and self.thermal_head is not None
+                probs = self.thermal_head.predict_probs(thermal.values)
+                ids = thermal.observation_ids
 
             best = max(range(n_classes), key=probs.__getitem__)
             predictions.append(Prediction(self.classes[best], probs, ids))

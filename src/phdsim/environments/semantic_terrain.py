@@ -17,17 +17,20 @@ HeightGrid = tuple[tuple[float, ...], ...]
 
 @dataclass(frozen=True)
 class SurfaceProfile:
-    """A material state with mean RGB reflectance and above-ground relief."""
+    """A material state with mean RGB reflectance, above-ground relief, and surface temperature (°C)."""
 
     rgb: RGB
     height_m: float
     roughness_m: float
+    temperature_c: float = 28.0
 
     def __post_init__(self):
         if len(self.rgb) != 3 or not all(0 <= channel <= 1 for channel in self.rgb):
             raise ValueError("rgb must contain three normalized reflectances")
         if not all(isfinite(v) and v >= 0 for v in (self.height_m, self.roughness_m)):
             raise ValueError("height and roughness must be finite and nonnegative")
+        if not isfinite(self.temperature_c):
+            raise ValueError("temperature_c must be finite")
 
 
 @dataclass(frozen=True)
@@ -41,20 +44,21 @@ class TerrainClass:
 
 
 _DRY_RGB = (0.48, 0.39, 0.27)
-_FLAT_BROWN = SurfaceProfile(_DRY_RGB, 0.012, 0.008)
+_FLAT_BROWN_SOIL = SurfaceProfile(_DRY_RGB, 0.012, 0.008, temperature_c=34.0)
+_FLAT_BROWN_VEG = SurfaceProfile(_DRY_RGB, 0.012, 0.008, temperature_c=21.0)
 _DEFAULT_CLASSES = (
     TerrainClass("exposed_soil", (
-        _FLAT_BROWN, SurfaceProfile((0.53, 0.29, 0.20), 0.014, 0.01),
-        SurfaceProfile((0.32, 0.28, 0.23), 0.024, 0.015),
+        _FLAT_BROWN_SOIL, SurfaceProfile((0.53, 0.29, 0.20), 0.014, 0.01, temperature_c=34.5),
+        SurfaceProfile((0.32, 0.28, 0.23), 0.024, 0.015, temperature_c=33.5),
     )),
     TerrainClass("rock", (
-        SurfaceProfile((0.47, 0.46, 0.45), 0.24, 0.13),
-        SurfaceProfile((0.64, 0.61, 0.55), 0.018, 0.009),
-        SurfaceProfile((0.32, 0.28, 0.23), 0.25, 0.15),
+        SurfaceProfile((0.47, 0.46, 0.45), 0.24, 0.13, temperature_c=33.0),
+        SurfaceProfile((0.64, 0.61, 0.55), 0.018, 0.009, temperature_c=32.5),
+        SurfaceProfile((0.32, 0.28, 0.23), 0.25, 0.15, temperature_c=33.5),
     )),
     TerrainClass("low_vegetation", (
-        SurfaceProfile((0.25, 0.45, 0.21), 0.11, 0.06),
-        SurfaceProfile(_DRY_RGB, 0.16, 0.09), _FLAT_BROWN,
+        SurfaceProfile((0.25, 0.45, 0.21), 0.11, 0.06, temperature_c=20.5),
+        SurfaceProfile(_DRY_RGB, 0.16, 0.09, temperature_c=21.5), _FLAT_BROWN_VEG,
     )),
 )
 
@@ -95,6 +99,7 @@ class PhysicalFields:
     ground_m: HeightGrid
     surface_m: HeightGrid
     reflectance: tuple[tuple[RGB, ...], ...]
+    temperature_c: HeightGrid = ()
 
 
 @dataclass(frozen=True)
@@ -164,12 +169,14 @@ def generate_terrain(seed: int, config: TerrainConfig = TerrainConfig()) -> Sema
     materials = _material_grid(config, keyed_rng(seed, "semantic patches"))
     ground_rng = keyed_rng(seed, "semantic topography")
     texture = keyed_rng(seed, "semantic texture")
+    thermal_rng = keyed_rng(seed, "semantic thermal")
 
     phase_x, phase_y = ground_rng.uniform(-3, 3), ground_rng.uniform(-3, 3)
     slope = ground_rng.uniform(-0.035, 0.035)
-    labels, ground, surface, reflectance = [], [], [], []
+    t_phase = thermal_rng.uniform(-3, 3)
+    labels, ground, surface, reflectance, temperature = [], [], [], [], []
     for y in range(config.height):
-        label_row, ground_row, surface_row, rgb_row = [], [], [], []
+        label_row, ground_row, surface_row, rgb_row, temp_row = [], [], [], [], []
         for x in range(config.width):
             _, _, label, profile, tone = materials[y * config.width + x]
             xm, ym = x * config.cell_size_m, y * config.cell_size_m
@@ -178,14 +185,19 @@ def generate_terrain(seed: int, config: TerrainConfig = TerrainConfig()) -> Sema
             brightness = tone + texture.gauss(0, 0.045)
             rgb = tuple(min(1., max(0., v * brightness + texture.gauss(0, 0.011)))
                         for v in profile.rgb)
+            temp_c = profile.temperature_c + 0.8 * sin(xm / 5 + t_phase) + thermal_rng.gauss(0.0, 1.4)
             label_row.append(label)
             ground_row.append(base)
             surface_row.append(base + relief)
             rgb_row.append(rgb)
+            temp_row.append(temp_c)
         labels.append(tuple(label_row))
         ground.append(tuple(ground_row))
         surface.append(tuple(surface_row))
         reflectance.append(tuple(rgb_row))
-    fields = PhysicalFields(config.width, config.height, config.cell_size_m,
-                            tuple(ground), tuple(surface), tuple(reflectance))
+        temperature.append(tuple(temp_row))
+    fields = PhysicalFields(
+        config.width, config.height, config.cell_size_m,
+        tuple(ground), tuple(surface), tuple(reflectance), tuple(temperature),
+    )
     return SemanticTerrain(fields, tuple(c.name for c in config.classes), tuple(labels))

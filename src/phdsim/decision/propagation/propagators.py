@@ -212,8 +212,9 @@ class NaivePropagator:
         rgb_features = state.rgb_features
         if not rgb_features:
             return {}
+        own_ground = state.own_ground_preds()
         seed_set = set(seed_indices)
-        valid_seeds = [idx for idx in seed_set if rgb_features[idx] is not None and state.lidar[idx] is None]
+        valid_seeds = [idx for idx in seed_set if rgb_features[idx] is not None and own_ground[idx] is None]
         if not valid_seeds:
             return {}
         prototypes = _cluster_seed_prototypes(valid_seeds, rgb_features)
@@ -226,7 +227,7 @@ class NaivePropagator:
             if (
                 vec is None
                 or idx in seed_set
-                or state.lidar[idx] is not None
+                or own_ground[idx] is not None
                 or idx in state.blocked_cells
                 or idx in state.propagated_cells
                 or state.rgb[idx] is None
@@ -503,12 +504,13 @@ class GatedPropagator:
         rgb_features = state.rgb_features
         if not rgb_features:
             return {}
+        own_ground = state.own_ground_preds()
         seed_set = set(seed_indices)
         valid_seeds = [
             idx
             for idx in seed_set
             if rgb_features[idx] is not None
-            and state.lidar[idx] is None
+            and own_ground[idx] is None
             and idx not in state.blocked_cells
             and idx not in state.propagated_cells
         ]
@@ -563,7 +565,7 @@ class GatedPropagator:
                         queue.append((nxt, ox, oy))
                         if (
                             nxt in seed_set
-                            or state.lidar[nxt] is not None
+                            or own_ground[nxt] is not None
                             or nxt in blocked
                             or nxt in propagated
                             or d_rgb > self.rgb_radius
@@ -583,7 +585,7 @@ class GatedPropagator:
                 if (
                     vec is None
                     or idx in seed_set
-                    or state.lidar[idx] is not None
+                    or own_ground[idx] is not None
                     or idx in blocked
                     or idx in propagated
                 ):

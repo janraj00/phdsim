@@ -1,0 +1,107 @@
+{
+  "name": "bench-3modal-48x36",
+  "description": "3-modal heterogeneous fleet benchmark on 48x36 (1728 cells, alt=6m, rover_energy_budget=28, 10 seeds): UAV RGB + UGV LiDAR + UGV Thermal demonstrating emergent zero-GT role specialization with OnlineVoI and Prop(OnlineVoI) + gated propagation.",
+  "terrain": {
+    "profile": "default",
+    "width": 48,
+    "height": 36,
+    "cell_size_m": 0.5,
+    "patches_per_class": 6,
+    "shade_box": [4, 4, 12, 10]
+  },
+  "seeds": {
+    "fit": {"start": 11, "count": 10},
+    "cal": [],
+    "test": {"start": 2001, "count": 10}
+  },
+  "classifier": {
+    "type": "gmm",
+    "params": {"n_components": 3}
+  },
+  "fleet": {
+    "drone_fov_deg": 60.0,
+    "initial_altitude_m": 6.0,
+    "drone_energy_budget": 150.0,
+    "rover_speed_m_per_tick": 0.7,
+    "rover_energy_budget": 28.0,
+    "rover_footprint": [5, 5],
+    "num_drones": 2,
+    "num_rovers": 2,
+    "rover_modalities": ["lidar", "thermal"]
+  },
+  "sampler": {
+    "type": "regular_grid",
+    "params": {}
+  },
+  "estimator": {
+    "type": "propagated",
+    "params": {
+      "base": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "influence_weight": 0.5,
+      "reliability_gate": true
+    }
+  },
+  "planner": {
+    "type": "greedy",
+    "params": {"min_site_gain": 0.5}
+  },
+  "comm": {
+    "type": "selective",
+    "params": {"peer_rgb_min_entropy": 0.5, "fusion_mode": "edge_fusion"}
+  },
+  "propagation": {
+    "type": "gated",
+    "params": {"connected_only": true, "max_spatial_radius_m": 4.0, "propagate_to_peers": true}
+  },
+  "save_replays_for_seeds": [2001],
+  "variants": [
+    {
+      "name": "rgb_only",
+      "label": "Tylko 2×UAV RGB (6 m)",
+      "policy": "rgb_only",
+      "fleet": {"num_drones": 2, "num_rovers": 0, "rover_modalities": []}
+    },
+    {
+      "name": "m1_2L_prop",
+      "label": "2U+2L · Prop(OnlineVoI) + gated",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 2, "num_rovers": 2, "rover_modalities": ["lidar", "lidar"]}
+    },
+    {
+      "name": "m2_2T_prop",
+      "label": "2U+2T · Prop(OnlineVoI) + gated",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "fleet": {"num_drones": 2, "num_rovers": 2, "rover_modalities": ["thermal", "thermal"]}
+    },
+    {
+      "name": "m3_1L1T_ent",
+      "label": "2U+1L+1T · entropy (ślepy na sensor) + gated",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "entropy", "params": {"min_rgb_entropy": 0.5}}
+    },
+    {
+      "name": "m4_1L1T_onl",
+      "label": "2U+1L+1T · OnlineVoI (emergentna specjalizacja) + gated",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}}
+    },
+    {
+      "name": "m5_1L1T_prop",
+      "label": "2U+1L+1T · Prop(OnlineVoI, gate) + gated",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140}
+    },
+    {
+      "name": "m6_1L1T_noprop",
+      "label": "2U+1L+1T · OnlineVoI bez propagacji",
+      "policy": "decentralized",
+      "policy_params": {"deadline_tick": 140},
+      "estimator": {"type": "online_voi", "params": {"signal": "expected_acc_gain", "use_offline_prior": false, "share_peer_feedback": true}},
+      "propagation": {"type": "none"}
+    }
+  ]
+}

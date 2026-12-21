@@ -136,12 +136,13 @@ def _is_actionable(
     if agent.role == "ugv":
         if cand.site in state.visited_sites:
             return False
+        own_ground = state.own_ground_preds()
         for idx in cand.cell_indices:
             if (
                 idx not in state.blocked_cells
                 and idx not in state.propagated_cells
                 and state.rgb[idx] is not None
-                and state.lidar[idx] is None
+                and own_ground[idx] is None
             ):
                 return True
         return False

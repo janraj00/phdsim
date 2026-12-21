@@ -78,6 +78,18 @@ class LidarConfig:
 
 
 @dataclass(frozen=True)
+class ThermalConfig:
+    footprint_wh: Cell = (5, 5)
+    base_std_c: float = 0.8
+    std_per_m: float = 0.25
+
+    def __post_init__(self):
+        _check_footprint(self.footprint_wh)
+        if not all(isfinite(v) and v >= 0 for v in (self.base_std_c, self.std_per_m)):
+            raise ValueError("thermal noise parameters must be finite and nonnegative")
+
+
+@dataclass(frozen=True)
 class RGBSample:
     xy: Cell
     rgb: RGB
@@ -87,6 +99,12 @@ class RGBSample:
 class LidarSample:
     xy: Cell
     surface_m: float
+
+
+@dataclass(frozen=True)
+class ThermalSample:
+    xy: Cell
+    temperature_c: float
 
 
 @dataclass(frozen=True)
@@ -102,14 +120,18 @@ class TerrainObservation:
     footprint: tuple[int, int, int, int]
     visible_mask: tuple[bool, ...]
     valid_mask: tuple[bool, ...]
-    samples: tuple[RGBSample | LidarSample, ...]
+    samples: tuple[RGBSample | LidarSample | ThermalSample, ...]
     resolution_cells: int = 1
 
     def to_dict(self) -> dict:
         samples = []
         for sample in self.samples:
-            values = ({"rgb": list(sample.rgb)} if isinstance(sample, RGBSample)
-                      else {"surface_m": sample.surface_m})
+            if isinstance(sample, RGBSample):
+                values = {"rgb": list(sample.rgb)}
+            elif isinstance(sample, LidarSample):
+                values = {"surface_m": sample.surface_m}
+            else:
+                values = {"temperature_c": sample.temperature_c}
             samples.append({"xy": list(sample.xy), **values})
         return {
             "observation_id": self.observation_id, "sensor_id": self.sensor_id,
@@ -226,6 +248,26 @@ def capture_lidar(fields: PhysicalFields, pose: CapturePose, *, seed: int, captu
             std = config.base_std_m + config.std_per_m * distance
             samples.append(LidarSample((x, y), fields.surface_m[y][x] + rng.gauss(0, std)))
     return _observation(fields, pose, seed, capture_tick, sensor_id, "lidar",
+                        rect, cells, visible, samples)
+
+
+def capture_thermal(fields: PhysicalFields, pose: CapturePose, *, seed: int, capture_tick: int,
+                    sensor_id: str = "thermal", config: ThermalConfig = ThermalConfig(),
+                    conditions: CaptureConditions = CaptureConditions()) -> TerrainObservation:
+    """Return surface temperature samples in degrees Celsius with range-dependent thermal read noise."""
+    if not fields.temperature_c:
+        raise ValueError("terrain physical fields do not contain a temperature_c raster")
+    rect, cells, _ = _support(fields, pose, config.footprint_wh, sensor_id, capture_tick)
+    visible = tuple(cell not in conditions.occluded_cells for cell in cells)
+    samples = []
+    for (x, y), seen in zip(cells, visible):
+        if not seen:
+            continue
+        distance = _slant_range(fields, pose, x, y)
+        rng = keyed_rng(seed, "semantic thermal", sensor_id, capture_tick, pose, x, y)
+        std = config.base_std_c + config.std_per_m * distance
+        samples.append(ThermalSample((x, y), fields.temperature_c[y][x] + rng.gauss(0.0, std)))
+    return _observation(fields, pose, seed, capture_tick, sensor_id, "thermal",
                         rect, cells, visible, samples)
 
 

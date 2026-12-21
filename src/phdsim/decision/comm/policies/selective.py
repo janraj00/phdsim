@@ -108,17 +108,19 @@ class SelectiveComm:
                     self._ledger.mark_rgb(sender_id, BASE_ID, idx, res)
             return selected
 
+        mod = capture.modality
         if cfg.base_lidar_mode == "all_new":
             return [
                 sample.xy
                 for sample in capture.samples
-                if not cfg.base_deduplicate or not self._ledger.lidar_is_sent(sender_id, BASE_ID, grid.index(sample.xy))
+                if not cfg.base_deduplicate
+                or not self._ledger.ground_is_sent(sender_id, BASE_ID, mod, grid.index(sample.xy))
             ]
 
         selected = []
         for sample in capture.samples:
             idx = grid.index(sample.xy)
-            if cfg.base_deduplicate and self._ledger.lidar_is_sent(sender_id, BASE_ID, idx):
+            if cfg.base_deduplicate and self._ledger.ground_is_sent(sender_id, BASE_ID, mod, idx):
                 continue
             rgb_pred = local_state.rgb[idx]
             fused_pred = local_state.fused[idx]
@@ -146,10 +148,15 @@ class SelectiveComm:
                 if cap.modality == "rgb":
                     xy_set = set(xys)
                     selected = [sample for sample in cap.samples if sample.xy in xy_set]
-                else:
+                elif cap.modality == "lidar":
                     selected = lidar_with_neighbors(cap, set(xys))
                     for sample in selected:
-                        self._ledger.mark_lidar(sender_id, BASE_ID, grid.index(sample.xy))
+                        self._ledger.mark_ground(sender_id, BASE_ID, "lidar", grid.index(sample.xy))
+                else:
+                    xy_set = set(xys)
+                    selected = [sample for sample in cap.samples if sample.xy in xy_set]
+                    for sample in selected:
+                        self._ledger.mark_ground(sender_id, BASE_ID, cap.modality, grid.index(sample.xy))
                 filtered = subset_capture(cap, selected, BASE_ID)
                 if filtered is not None:
                     base_caps.append(filtered)
@@ -161,9 +168,9 @@ class SelectiveComm:
         for cap in new_captures:
             xys = self._select_base_xys(sender_id, cap, local_state)
             updates = encode_base_predictions(cap, xys, local_state, self.config.fusion_mode)
-            if cap.modality == "lidar":
+            if cap.modality != "rgb":
                 for upd in updates:
-                    self._ledger.mark_lidar(sender_id, BASE_ID, grid.index(upd.xy))
+                    self._ledger.mark_ground(sender_id, BASE_ID, cap.modality, grid.index(upd.xy))
             base_preds.extend(updates)
         if base_preds:
             return Message(sender_id=sender_id, recipient_id=BASE_ID, tick=tick, predictions=tuple(base_preds))
@@ -199,15 +206,22 @@ class SelectiveComm:
         capture: Capture,
         local_state: AgentMapState,
     ) -> Capture | None:
-        if capture.modality != "lidar":
+        if capture.modality == "rgb":
             return None
         grid = local_state.grid
+        mod = capture.modality
         selected_xys = {
-            s.xy for s in capture.samples if not self._ledger.lidar_is_sent(sender_id, peer_id, grid.index(s.xy))
+            s.xy
+            for s in capture.samples
+            if not self._ledger.ground_is_sent(sender_id, peer_id, mod, grid.index(s.xy))
         }
-        selected = lidar_with_neighbors(capture, selected_xys)
+        selected = (
+            lidar_with_neighbors(capture, selected_xys)
+            if mod == "lidar"
+            else [s for s in capture.samples if s.xy in selected_xys]
+        )
         for sample in selected:
-            self._ledger.mark_lidar(sender_id, peer_id, grid.index(sample.xy))
+            self._ledger.mark_ground(sender_id, peer_id, mod, grid.index(sample.xy))
         return subset_capture(capture, selected, peer_id)
 
     def _peer_rgb_threshold(self, target_role: AgentRole | None) -> float | None:

@@ -14,6 +14,7 @@ from typing import Any
 from phdsim.belief.semantic_gmm import JointGMMClassifier
 from phdsim.belief.semantic_mlp import MultimodalMLPClassifier
 from phdsim.belief.semantic_terrain import (
+    ALL_MODES,
     MODES,
     Capture,
     CellFeatures,
@@ -111,16 +112,22 @@ CLASSIFIER_REGISTRY: dict[str, ClassifierFactory] = {
 }
 
 
-def collect_training_examples(config: TerrainConfig, fit_seeds: tuple[int, ...]) -> list[tuple[str, CellFeatures]]:
+def collect_training_examples(
+    config: TerrainConfig,
+    fit_seeds: tuple[int, ...],
+    *,
+    include_thermal: bool = False,
+) -> list[tuple[str, CellFeatures]]:
     grid = Grid(config.width, config.height, config.cell_size_m)
     plot = Plot(config.width, config.height, config.cell_size_m)
     sites = regular_sites(plot, (7, 7))
+    sensors = ("rgb", "lidar", "thermal") if include_thermal else ("rgb", "lidar")
     examples: list[tuple[str, CellFeatures]] = []
     for seed in fit_seeds:
         terrain = generate_terrain(seed, config)
         captures: list[Capture] = []
         for tick, site in enumerate(sites, start=1):
-            task = Task("training-pair", site.xy, site.footprint, tick - 1, tick, ("rgb", "lidar"), 3.0)
+            task = Task("training-pair", site.xy, site.footprint, tick - 1, tick, sensors, 3.0)
             captures.extend(as_capture(o) for o in observe(terrain.fields, task, seed, CaptureConditions()))
         examples.extend(zip(class_labels(terrain), extract_features(grid, captures), strict=True))
     return examples
@@ -616,7 +623,13 @@ def run_variant_seed(
     )
 
     reference = class_labels(terrain)
-    whole_metrics = {mode: semantic_metrics(model.classes, reference, predictions[mode], None) for mode in MODES}
+    has_thermal = "thermal" in fleet.resolved_rover_modalities()
+    eval_modes = ALL_MODES if has_thermal else MODES
+    whole_metrics = {
+        mode: semantic_metrics(model.classes, reference, predictions[mode], None)
+        for mode in eval_modes
+        if mode in predictions
+    }
     energy_map = summary.get("energy_reserved", {})
     drone_energy = sum(v for k, v in energy_map.items() if k.startswith("drone"))
     rover_energy = sum(v for k, v in energy_map.items() if k.startswith("rover"))
@@ -644,9 +657,12 @@ def run_variant_seed(
         "plan_ms": round(float(summary.get("plan_ms", 0.0)), 4),
         "metrics": whole_metrics,
     }
+    if "per_agent_visits" in summary:
+        run_summary["per_agent_visits"] = summary["per_agent_visits"]
 
     replay = None
     if record_replay:
+        replay_modes = tuple(mode for mode in eval_modes if mode in predictions)
         categories = [{"id": name, "label": LABELS.get(name, name.replace("_", " "))} for name in model.classes]
         replay = {
             "schema": "scout-replay-v1",
@@ -657,11 +673,26 @@ def run_variant_seed(
             "frames": frames,
             "layers": [
                 {"id": mode, "label": LAYER_LABELS[mode], "kind": "categorical", "categories": categories}
-                for mode in MODES
+                for mode in replay_modes
             ] + [{"id": "confidence", "label": "Pewność fuzji (szacunek modelu)", "kind": "scalar", "domain": [0, 1]}],
-            "reference_layers": {mode: reference for mode in MODES},
+            "reference_layers": {mode: reference for mode in replay_modes},
         }
     return replay, run_summary
+
+
+def _format_fleet_tag(fleet: FleetSpec) -> str:
+    if fleet.rover_modalities:
+        parts = [f"{fleet.num_drones}U"]
+        n_lidar = sum(1 for m in fleet.rover_modalities if m == "lidar")
+        n_thermal = sum(1 for m in fleet.rover_modalities if m == "thermal")
+        if n_lidar:
+            parts.append(f"{n_lidar}L")
+        if n_thermal:
+            parts.append(f"{n_thermal}T")
+        if not n_lidar and not n_thermal:
+            parts.append("0G")
+        return "+".join(parts)
+    return f"{fleet.num_drones}U+{fleet.num_rovers}G"
 
 
 def _unwrap_propagated_spec(spec: ComponentSpec) -> ComponentSpec:
@@ -735,7 +766,10 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
             elif uav_planner_spec.params:
                 raise ValueError(f"fixed_sweep uav_planner does not accept parameters: {sorted(uav_planner_spec.params)}")
 
-    examples = collect_training_examples(terrain_cfg, config.seeds.fit)
+    include_thermal = any(
+        "thermal" in (v.fleet or config.fleet).rover_modalities for v in config.variants
+    )
+    examples = collect_training_examples(terrain_cfg, config.seeds.fit, include_thermal=include_thermal)
     model_cache: dict[tuple[str, str], SemanticEstimator] = {}
     voi_cache: dict[tuple[str, str, int, float, float, float, tuple[int, int]], CrossModalGainEstimator] = {}
 
@@ -775,7 +809,7 @@ def run_benchmark(config: BenchConfig, output_dir: Path) -> dict:
     for variant in config.variants:
         clf_spec = variant.classifier or config.classifier
         variant_fleet = variant.fleet or config.fleet
-        fleet_tag = f"{variant_fleet.num_drones}U+{variant_fleet.num_rovers}G"
+        fleet_tag = _format_fleet_tag(variant_fleet)
         model = get_model(clf_spec)
         policy_context: dict[str, Any] = {}
         resolved_components: dict[str, str] = {}

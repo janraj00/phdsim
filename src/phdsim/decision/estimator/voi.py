@@ -15,11 +15,12 @@ class VoITableEstimator:
     def score_candidate(self, candidate: CandidateSite, state: AgentMapState) -> ScoredCandidate:
         cell_scores: dict[int, float] = {}
         total = 0.0
+        own_ground = state.own_ground_preds()
         for idx in candidate.cell_indices:
             if idx in state.blocked_cells or idx in state.propagated_cells:
                 continue
             photo = state.rgb[idx]
-            if photo is None or state.lidar[idx] is not None:
+            if photo is None or own_ground[idx] is not None:
                 continue
             gain = self.gain_estimator.expected_gain(photo)
             cell_scores[idx] = gain

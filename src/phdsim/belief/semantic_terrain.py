@@ -8,8 +8,9 @@ from typing import Iterable, Literal, Protocol, runtime_checkable
 from phdsim.core.grid import Cell
 
 
-Mode = Literal["rgb", "lidar", "fused"]
+Mode = Literal["rgb", "lidar", "thermal", "fused"]
 MODES: tuple[Mode, ...] = ("rgb", "lidar", "fused")
+ALL_MODES: tuple[Mode, ...] = ("rgb", "lidar", "thermal", "fused")
 
 
 @runtime_checkable
@@ -43,7 +44,7 @@ class Grid:
 
 @dataclass(frozen=True)
 class Sample:
-    """One valid return. Values are normalized RGB or one surface elevation in metres."""
+    """One valid return. Values are normalized RGB, surface elevation (m), or temperature (°C)."""
 
     xy: Cell
     values: tuple[float, ...]
@@ -53,7 +54,7 @@ class Sample:
 class Capture:
     observation_id: str
     sensor_id: str
-    modality: Literal["rgb", "lidar"]
+    modality: Literal["rgb", "lidar", "thermal"]
     capture_tick: int
     samples: tuple[Sample, ...]
     resolution_cells: int = 1
@@ -69,19 +70,20 @@ class Feature:
 class CellFeatures:
     rgb: Feature | None
     lidar: Feature | None
+    thermal: Feature | None = None
 
 
 def extract_features(grid: Grid, captures: Iterable[Capture]) -> tuple[CellFeatures, ...]:
     """Pool valid samples, counting an immutable capture only once, in row-major order."""
     unique = {}
     for capture in captures:
-        if not capture.observation_id or not capture.sensor_id or capture.modality not in ("rgb", "lidar"):
+        if not capture.observation_id or not capture.sensor_id or capture.modality not in ("rgb", "lidar", "thermal"):
             raise ValueError("a capture needs an ID, sensor ID and supported modality")
         previous = unique.setdefault(capture.observation_id, capture)
         if previous != capture:
             raise ValueError(f"conflicting capture for observation ID {capture.observation_id!r}")
 
-    returns = {"rgb": {}, "lidar": {}}
+    returns: dict[str, dict[int, list]] = {"rgb": {}, "lidar": {}, "thermal": {}}
     for oid, capture in sorted(unique.items()):
         cells = returns[capture.modality]
         channels = 3 if capture.modality == "rgb" else 1
@@ -103,6 +105,7 @@ def extract_features(grid: Grid, captures: Iterable[Capture]) -> tuple[CellFeatu
 
     rgb = {i: pool(records, finest_only=True) for i, records in returns["rgb"].items()}
     heights = {i: pool(records) for i, records in returns["lidar"].items()}
+    thermal = {i: pool(records) for i, records in returns["thermal"].items()}
     roughness = {}
     for i, center in heights.items():
         x, y = i % grid.width, i // grid.width
@@ -114,7 +117,7 @@ def extract_features(grid: Grid, captures: Iterable[Capture]) -> tuple[CellFeatu
             rms = sqrt(fmean((n.values[0] - center.values[0])**2 for n in neighbors)) / grid.cell_size_m
             ids = set(center.observation_ids).union(*(n.observation_ids for n in neighbors))
             roughness[i] = Feature((rms,), tuple(sorted(ids)))
-    return tuple(CellFeatures(rgb.get(i), roughness.get(i)) for i in range(grid.width * grid.height))
+    return tuple(CellFeatures(rgb.get(i), roughness.get(i), thermal.get(i)) for i in range(grid.width * grid.height))
 
 
 @dataclass(frozen=True)
@@ -149,6 +152,7 @@ class TerrainClassifier:
     classes: tuple[str, ...]
     rgb: tuple[Gaussian, ...]
     lidar: tuple[Gaussian, ...]
+    thermal: tuple[Gaussian, ...] = ()
 
     @classmethod
     def fit(cls, classes: tuple[str, ...], examples: Iterable[tuple[str, CellFeatures]]):
@@ -158,13 +162,19 @@ class TerrainClassifier:
         groups = {label: [] for label in classes}
         for label, cell in examples:
             groups[label].append(cell)
-        # Floors in normalized channel units and metres per metre, respectively.
+        # Floors in normalized channel units, metres per metre, and degrees Celsius.
         rgb = tuple(Gaussian.fit((c.rgb.values for c in group if c.rgb), 0.04) for group in groups.values())
         lidar = tuple(Gaussian.fit((c.lidar.values for c in group if c.lidar), 0.02) for group in groups.values())
-        return cls(classes, rgb, lidar)
+        has_thermal = all(any(c.thermal is not None for c in group) for group in groups.values())
+        thermal = (
+            tuple(Gaussian.fit((c.thermal.values for c in group if c.thermal), 1.5) for group in groups.values())
+            if has_thermal
+            else ()
+        )
+        return cls(classes, rgb, lidar, thermal)
 
     def predict(self, cells: Iterable[CellFeatures], mode: Mode) -> tuple[Prediction | None, ...]:
-        if mode not in MODES:
+        if mode not in ALL_MODES:
             raise ValueError(f"unknown mode {mode!r}")
         predictions = []
         for cell in cells:
@@ -173,6 +183,8 @@ class TerrainClassifier:
                 evidence.append((cell.rgb, self.rgb))
             if cell.lidar is not None and mode in ("lidar", "fused"):
                 evidence.append((cell.lidar, self.lidar))
+            if cell.thermal is not None and self.thermal and mode in ("thermal", "fused"):
+                evidence.append((cell.thermal, self.thermal))
             if not evidence:
                 predictions.append(None)
                 continue
